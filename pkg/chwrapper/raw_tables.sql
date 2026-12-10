@@ -108,6 +108,26 @@ CREATE TABLE IF NOT EXISTS raw_trace_reverts (
 ) ENGINE = ReplacingMergeTree
 ORDER BY (chain_id, block_number, tx_hash, trace_address);
 
+-- C-Chain atomic transactions (ImportTx/ExportTx), decoded from
+-- raw_blocks.block_extra_data. They move AVAX between the C-Chain and the
+-- P/X-Chains outside the EVM, so they leave no trace. One row per AVAX
+-- EVMOutput (import, credits address) or EVMInput (export, debits address).
+-- amount is in nAVAX, times 1e9 for wei. Filled by the EVM syncer and by the
+-- atomic-backfill command, which may write the same rows twice.
+CREATE TABLE IF NOT EXISTS raw_atomic_transfers (
+    chain_id UInt32,
+    block_number UInt32,
+    block_time DateTime64(3, 'UTC'),
+    tx_id FixedString(32),
+    tx_index UInt16,
+    idx UInt16,
+    kind Enum8('import' = 1, 'export' = 2),
+    address FixedString(20),
+    amount UInt64,
+    other_chain FixedString(32)
+) ENGINE = ReplacingMergeTree
+ORDER BY (chain_id, block_number, tx_index, kind, idx);
+
 -- Logs table - event logs emitted by smart contracts
 CREATE TABLE IF NOT EXISTS raw_logs (
     chain_id UInt32,  -- Multiple chains in same tables
