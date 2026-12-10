@@ -44,9 +44,12 @@ func DecodeBlockAtomic(blockNumber uint32, blockTime time.Time, extData []byte) 
 
 // InsertAtomicTransfers decodes and stores the atomic txs of C-Chain blocks.
 // Other chains have none and are skipped. A block that fails to decode is
-// logged and skipped rather than stalling ingest: atomic-backfill re-decodes
-// any range from raw_blocks once the decoder is fixed. Rows are not filtered by
-// a max block like the other tables because the table deduplicates.
+// logged and skipped rather than stalling all ingest. native_balances then
+// writes that block's range without its atomic amounts, so after fixing the
+// decoder both atomic-backfill phases must run for the block: the decode fills
+// raw_atomic_transfers and --apply corrects the already written balance rows.
+// The log line carries both commands. Rows are not filtered by a max block
+// like the other tables because the table deduplicates.
 func InsertAtomicTransfers(ctx context.Context, conn driver.Conn, chainID uint32, blocks []*evmrpc.NormalizedBlock) error {
 	if chainID != CChainID {
 		return nil
@@ -75,13 +78,25 @@ func InsertAtomicTransfers(ctx context.Context, conn driver.Conn, chainID uint32
 		}
 		r, err := DecodeBlockAtomic(num, blockTime, extData)
 		if err != nil {
-			slog.Error("Atomic tx decode failed, block skipped (re-run atomic-backfill for it)",
-				"chain_id", chainID, "block", num, "error", err, "ext_data", hex.EncodeToString(extData))
+			slog.Error("Atomic tx decode failed, block skipped: native balances miss it until both repair steps run",
+				"chain_id", chainID, "block", num, "error", err, "ext_data", hex.EncodeToString(extData),
+				"repair_decode", AtomicRepairCommand(num, false), "repair_apply", AtomicRepairCommand(num, true))
 			continue
 		}
 		rows = append(rows, r...)
 	}
 	return WriteAtomicTransfers(ctx, conn, chainID, rows)
+}
+
+// AtomicRepairCommand is the atomic-backfill run that repairs one skipped
+// block: the decode phase, or with apply the balance correction. --apply
+// refuses to run until native_balances has passed the block.
+func AtomicRepairCommand(block uint32, apply bool) string {
+	cmd := fmt.Sprintf("./icicle atomic-backfill --from %d --to %d", block, block+1)
+	if apply {
+		cmd += " --apply"
+	}
+	return cmd
 }
 
 // WriteAtomicTransfers inserts decoded rows into raw_atomic_transfers.
