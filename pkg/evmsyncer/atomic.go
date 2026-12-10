@@ -1,0 +1,105 @@
+package evmsyncer
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	"icicle/pkg/atomictx"
+	"icicle/pkg/chwrapper"
+	"icicle/pkg/evmrpc"
+)
+
+// CChainID is the Avalanche mainnet C-Chain, the only chain with atomic txs.
+const CChainID = 43114
+
+// AtomicTransferRow is one raw_atomic_transfers row.
+type AtomicTransferRow struct {
+	BlockNumber uint32
+	BlockTime   time.Time
+	atomictx.Transfer
+}
+
+// DecodeBlockAtomic decodes the atomic txs in one block's ExtData. The batch
+// format is chosen by block time (ApricotPhase5).
+func DecodeBlockAtomic(blockNumber uint32, blockTime time.Time, extData []byte) ([]AtomicTransferRow, error) {
+	if len(extData) == 0 {
+		return nil, nil
+	}
+	batch := blockTime.Unix() >= atomictx.MainnetApricotPhase5Time
+	ts, err := atomictx.Decode(extData, batch, atomictx.MainnetAVAXAssetID)
+	if err != nil {
+		return nil, fmt.Errorf("block %d: %w", blockNumber, err)
+	}
+	rows := make([]AtomicTransferRow, len(ts))
+	for i, t := range ts {
+		rows[i] = AtomicTransferRow{BlockNumber: blockNumber, BlockTime: blockTime, Transfer: t}
+	}
+	return rows, nil
+}
+
+// InsertAtomicTransfers decodes and stores the atomic txs of C-Chain blocks.
+// Other chains have none and are skipped. A block that fails to decode is
+// logged and skipped rather than stalling ingest: atomic-backfill re-decodes
+// any range from raw_blocks once the decoder is fixed. Rows are not filtered by
+// a max block like the other tables because the table deduplicates.
+func InsertAtomicTransfers(ctx context.Context, conn driver.Conn, chainID uint32, blocks []*evmrpc.NormalizedBlock) error {
+	if chainID != CChainID {
+		return nil
+	}
+	var rows []AtomicTransferRow
+	for _, nb := range blocks {
+		b := nb.Block
+		if b.BlockExtraData == "" || b.BlockExtraData == "0x" {
+			continue
+		}
+		num, err := hexToUint32(b.Number)
+		if err != nil {
+			return err
+		}
+		ts, err := hexToUint64(b.Timestamp)
+		if err != nil {
+			return err
+		}
+		extData, err := hexToBytes(b.BlockExtraData)
+		if err != nil {
+			return fmt.Errorf("block %d ExtData: %w", num, err)
+		}
+		blockTime := time.Unix(int64(ts), 0).UTC()
+		if ms, err := hexToUint64(b.TimestampMilliseconds); err == nil && ms > 0 {
+			blockTime = time.UnixMilli(int64(ms)).UTC() // same block_time as raw_blocks
+		}
+		r, err := DecodeBlockAtomic(num, blockTime, extData)
+		if err != nil {
+			slog.Error("Atomic tx decode failed, block skipped (re-run atomic-backfill for it)",
+				"chain_id", chainID, "block", num, "error", err, "ext_data", hex.EncodeToString(extData))
+			continue
+		}
+		rows = append(rows, r...)
+	}
+	return WriteAtomicTransfers(ctx, conn, chainID, rows)
+}
+
+// WriteAtomicTransfers inserts decoded rows into raw_atomic_transfers.
+func WriteAtomicTransfers(ctx context.Context, conn driver.Conn, chainID uint32, rows []AtomicTransferRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	batch, err := conn.PrepareBatch(ctx, `INSERT INTO raw_atomic_transfers
+		(chain_id, block_number, block_time, tx_id, tx_index, idx, kind, address, amount, other_chain)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = batch.Abort() }()
+	for _, r := range rows {
+		if err := batch.Append(chainID, r.BlockNumber, r.BlockTime, string(r.TxID[:]), r.TxIndex, r.Index,
+			r.Kind, string(r.Address[:]), r.Amount, string(r.OtherChain[:])); err != nil {
+			return err
+		}
+	}
+	return chwrapper.RetryableBatchSend(batch)
+}

@@ -359,7 +359,41 @@ func main() {
 	revertBackfillCmd.Flags().Uint32("recompute-chunk", 20000, "Blocks per recompute step")
 	revertBackfillCmd.Flags().String("sql-dir", "sql", "Directory holding evm_incremental/native_balances.sql")
 
+	atomicBackfillCmd := &cobra.Command{
+		Use:   "atomic-backfill",
+		Short: "Add C-Chain atomic imports/exports to native balances for past blocks (resumable: decode from raw_blocks, then --apply)",
+		Run: func(command *cobra.Command, args []string) {
+			var opts cmd.AtomicBackfillOptions
+			opts.From, _ = command.Flags().GetUint32("from")
+			opts.To, _ = command.Flags().GetUint32("to")
+			opts.DecodeStep, _ = command.Flags().GetUint32("decode-step")
+			opts.Apply, _ = command.Flags().GetBool("apply")
+			opts.ApplyStep, _ = command.Flags().GetUint32("apply-step")
+			if verify, _ := command.Flags().GetBool("verify"); verify {
+				var v cmd.AtomicVerifyOptions
+				v.RPC, _ = command.Flags().GetString("rpc")
+				v.Random, _ = command.Flags().GetInt("random")
+				v.Top, _ = command.Flags().GetInt("top")
+				v.Addresses, _ = command.Flags().GetStringSlice("address")
+				cmd.RunAtomicVerify(ctx, v)
+				return
+			}
+			cmd.RunAtomicBackfill(ctx, opts)
+		},
+	}
+	atomicBackfillCmd.Flags().Uint32("from", 0, "First block (inclusive)")
+	atomicBackfillCmd.Flags().Uint32("to", 0, "End block (exclusive), at most the native_balances watermark + 1; use the same value for both phases")
+	atomicBackfillCmd.Flags().Uint32("decode-step", 1000000, "Blocks read from raw_blocks per step")
+	atomicBackfillCmd.Flags().Bool("apply", false, "Phase 2: set atomic_in/atomic_out on native_balance_changes from raw_atomic_transfers")
+	atomicBackfillCmd.Flags().Uint32("apply-step", 500000, "Blocks per apply step")
+	atomicBackfillCmd.Flags().Bool("verify", false, "Compare native balances with eth_getBalance at the native_balances watermark block")
+	atomicBackfillCmd.Flags().String("rpc", cmd.DefaultChainRPC(43114), "Archive node RPC for --verify (default: from config.yaml)")
+	atomicBackfillCmd.Flags().Int("random", 20, "--verify: random wallets that received or sent atomic transfers")
+	atomicBackfillCmd.Flags().Int("top", 10, "--verify: wallets with the most atomic transfers")
+	atomicBackfillCmd.Flags().StringSlice("address", nil, "--verify: extra 0x addresses to check")
+
 	root.AddCommand(
+		atomicBackfillCmd,
 		revertBackfillCmd,
 		addressBackfillCmd,
 		enrichBackfillCmd,

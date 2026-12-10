@@ -505,6 +505,12 @@ func (cs *ChainSyncer) writeBlocks(blocks []*evmrpc.NormalizedBlock) error {
 		return InsertLogs(ctx, cs.conn, cs.chainId, blocks, cs.maxBlockLogs)
 	})
 
+	// C-Chain atomic txs (no-op on other chains). Written before the watermark
+	// moves so native_balances never runs on a block without them.
+	g.Go(func() error {
+		return InsertAtomicTransfers(ctx, cs.conn, cs.chainId, blocks)
+	})
+
 	// Wait for all inserts to complete
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("failed to insert blocks: %w", err)
