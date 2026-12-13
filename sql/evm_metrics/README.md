@@ -149,12 +149,14 @@ WHERE chain_id = {chain_id:UInt32}
 - **avg_gas_price** - Average gas price (regular only)
 - **max_gas_price** - Maximum gas price (regular only)
 - **fees_paid** - Total fees paid, UInt256 (regular only)
+- **gas_limit_stats** - gas_limit, gas_limit_calls, gas_used_calls, tx_count_calls, half_limit_txs, half_limit_calls, plus gas_limit/gas_used/tx_count for 1-68 B calldata (_short_calls), from one raw_txs scan (regular only)
 
 ### Address Metrics
 - **active_addresses** - Unique addresses active in period (from + to) (regular + cumulative)
 - **active_senders** - Unique transaction senders (regular only)
 - **deployers** - Unique contract deployers (regular + cumulative)
 - **contracts** - Contracts deployed in period (regular + cumulative)
+- **exposed_eoas** - Cumulative distinct transaction senders, via the evm_sender_first_seen registry (cumulative only)
 
 ### ICM (Interchain Messaging) Metrics
 - **icm_total** - Total ICM messages (sent + received) (regular only)
