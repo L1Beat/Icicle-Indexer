@@ -34,14 +34,17 @@ WHERE chain_id = 43114
 GROUP BY address
 SETTINGS max_threads = 8, max_bytes_before_external_group_by = 4000000000;
 
--- 3a. exposed_eoas: running total of first sends, per granularity.
+-- 3a. exposed_eoas: running total of first sends, per granularity. The cutoff is
+--     the newest first send in the registry, not a fresh read of the chain head:
+--     txs indexed after step 2 are not in the registry yet, so a period is only
+--     complete here if it ends before the newest first send step 2 saw.
 INSERT INTO metrics (chain_id, metric_name, granularity, period, value)
 SELECT 43114, 'exposed_eoas', 'hour', period,
        sum(new_count) OVER (ORDER BY period ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 FROM (
     SELECT toStartOfHour(first_seen) AS period, count() AS new_count
     FROM (SELECT first_seen FROM evm_sender_first_seen FINAL WHERE chain_id = 43114) AS registry
-    WHERE first_seen < toStartOfHour((SELECT max(block_time) FROM raw_txs WHERE chain_id = 43114))
+    WHERE first_seen < toStartOfHour((SELECT max(first_seen) FROM evm_sender_first_seen WHERE chain_id = 43114))
     GROUP BY period
 )
 ORDER BY period;
@@ -52,7 +55,7 @@ SELECT 43114, 'exposed_eoas', 'day', period,
 FROM (
     SELECT toStartOfDay(first_seen) AS period, count() AS new_count
     FROM (SELECT first_seen FROM evm_sender_first_seen FINAL WHERE chain_id = 43114) AS registry
-    WHERE first_seen < toStartOfDay((SELECT max(block_time) FROM raw_txs WHERE chain_id = 43114))
+    WHERE first_seen < toStartOfDay((SELECT max(first_seen) FROM evm_sender_first_seen WHERE chain_id = 43114))
     GROUP BY period
 )
 ORDER BY period;
@@ -63,7 +66,7 @@ SELECT 43114, 'exposed_eoas', 'week', period,
 FROM (
     SELECT toStartOfWeek(first_seen) AS period, count() AS new_count
     FROM (SELECT first_seen FROM evm_sender_first_seen FINAL WHERE chain_id = 43114) AS registry
-    WHERE first_seen < toStartOfWeek((SELECT max(block_time) FROM raw_txs WHERE chain_id = 43114))
+    WHERE first_seen < toStartOfWeek((SELECT max(first_seen) FROM evm_sender_first_seen WHERE chain_id = 43114))
     GROUP BY period
 )
 ORDER BY period;
@@ -74,7 +77,7 @@ SELECT 43114, 'exposed_eoas', 'month', period,
 FROM (
     SELECT toStartOfMonth(first_seen) AS period, count() AS new_count
     FROM (SELECT first_seen FROM evm_sender_first_seen FINAL WHERE chain_id = 43114) AS registry
-    WHERE first_seen < toStartOfMonth((SELECT max(block_time) FROM raw_txs WHERE chain_id = 43114))
+    WHERE first_seen < toStartOfMonth((SELECT max(first_seen) FROM evm_sender_first_seen WHERE chain_id = 43114))
     GROUP BY period
 )
 ORDER BY period;
