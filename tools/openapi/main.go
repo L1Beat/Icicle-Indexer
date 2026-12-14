@@ -28,6 +28,8 @@ import (
 	"github.com/getkin/kin-openapi/openapi2"
 	"github.com/getkin/kin-openapi/openapi2conv"
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"icicle/pkg/metriccatalog"
 )
 
 // publicPaths are the endpoints documented on the public playground. Anything
@@ -179,6 +181,9 @@ func run(swaggerPath, apiDir, outPath string, others []string) error {
 	}
 
 	addSharedResponses(doc)
+	if err := addMetricEnum(doc); err != nil {
+		return err
+	}
 	pruneSchemas(doc)
 	for _, o := range others {
 		if err := mergeService(doc, o); err != nil {
@@ -375,5 +380,41 @@ func mergeService(doc *openapi3.T, path string) error {
 		}
 		doc.Components.Schemas[name] = schema
 	}
+	return nil
+}
+
+// metricPath is the timeseries endpoint whose {metric} parameter takes a name
+// from pkg/metriccatalog.
+const metricPath = "/api/v1/metrics/evm/{chainId}/timeseries/{metric}"
+
+// addMetricEnum lists the catalogued metric names as the enum of {metric} and
+// appends one definition line per name to the parameter's description.
+func addMetricEnum(doc *openapi3.T) error {
+	item := doc.Paths.Value(metricPath)
+	if item == nil || item.Get == nil {
+		return fmt.Errorf("%s has no GET operation", metricPath)
+	}
+	param := item.Get.Parameters.GetByInAndName("path", "metric")
+	if param == nil || param.Schema == nil || param.Schema.Value == nil {
+		return fmt.Errorf("%s has no {metric} path parameter", metricPath)
+	}
+	var b strings.Builder
+	b.WriteString("Metric name. Aggregation says how values combine across periods: " +
+		"sum adds up; running_total is the total through the end of each period (read the last one, never sum); " +
+		"distinct_count, average, min, median and max are not additive.\n")
+	enum := make([]any, 0, len(metriccatalog.Metrics))
+	for _, name := range metriccatalog.Names() {
+		m := metriccatalog.Metrics[name]
+		enum = append(enum, name)
+		fmt.Fprintf(&b, "\n- `%s` (%s, %s): %s", name, m.Unit, m.Aggregation, m.Description)
+		if m.Since != "" {
+			fmt.Fprintf(&b, " Since %s.", m.Since)
+		}
+		if m.Note != "" {
+			fmt.Fprintf(&b, " Note: %s", m.Note)
+		}
+	}
+	param.Description = b.String()
+	param.Schema.Value.Enum = enum
 	return nil
 }

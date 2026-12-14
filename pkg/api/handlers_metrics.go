@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"icicle/pkg/metriccatalog"
 )
 
 // MetricDataPoint represents a single metric value at a point in time
@@ -28,6 +30,20 @@ type AvailableMetric struct {
 	Granularities []string  `json:"granularities" example:"hour,day,week"`
 	LatestPeriod  time.Time `json:"latest_period"`
 	DataPoints    uint64    `json:"data_points" example:"365"`
+	// What the metric measures.
+	Description string `json:"description" example:"Top-level transactions."`
+	// Unit of each value: txs, gas, gas_per_second, txs_per_second, wei, nAVAX,
+	// USDC, addresses, contracts, messages, signers, bytes, blocks.
+	Unit string `json:"unit" example:"txs"`
+	// How values combine across periods. sum: add them up. running_total: total
+	// from genesis through the end of each period, read the last one.
+	// distinct_count: distinct items per period, not additive. average: a
+	// per-second rate. min, median, max: within the period, not additive.
+	Aggregation string `json:"aggregation" enums:"sum,running_total,distinct_count,average,min,median,max" example:"sum"`
+	// First UTC date with meaningful values, when later than the chain's genesis.
+	Since string `json:"since,omitempty" example:"2026-12-14"`
+	// Known caveat or defect, if any.
+	Note string `json:"note,omitempty"`
 }
 
 // FeeStats represents L1 validation fee statistics
@@ -254,7 +270,7 @@ func (s *Server) handleChainMetrics(w http.ResponseWriter, r *http.Request) {
 
 // handleListMetrics lists available metrics for a chain
 // @Summary List available metrics
-// @Description Get a list of available time series metrics for a chain
+// @Description Lists the time series metrics that have data for a chain, with each metric's definition: description, unit, aggregation (how values combine across periods), and since/note where they apply.
 // @Tags Metrics - Chain
 // @Produce json
 // @Param chainId path int true "Chain ID"
@@ -297,6 +313,10 @@ func (s *Server) handleListMetrics(w http.ResponseWriter, r *http.Request) {
 			writeInternalError(w, err.Error())
 			return
 		}
+		if info, ok := metriccatalog.Metrics[m.MetricName]; ok {
+			m.Description, m.Unit, m.Aggregation = info.Description, info.Unit, info.Aggregation
+			m.Since, m.Note = info.Since, info.Note
+		}
 		metrics = append(metrics, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -313,7 +333,7 @@ func (s *Server) handleListMetrics(w http.ResponseWriter, r *http.Request) {
 // @Tags Metrics - Chain
 // @Produce json
 // @Param chainId path int true "Chain ID"
-// @Param metric path string true "Metric name (e.g., tx_count, gas_used)"
+// @Param metric path string true "Metric name. The allowed names and their definitions are listed by /api/v1/metrics/evm/{chainId}/timeseries."
 // @Param granularity query string false "Time granularity (hour, day, week, month)" default(day)
 // @Param from query string false "Start time (date, RFC3339, or unix timestamp)"
 // @Param to query string false "End time (date, RFC3339, or unix timestamp)"

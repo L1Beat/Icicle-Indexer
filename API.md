@@ -2940,12 +2940,25 @@ Get aggregate statistics for a chain.
 
 ### GET /api/v1/metrics/evm/{chainId}/timeseries
 
-List available metrics for a chain.
+List the metrics that have data for a chain, each with its definition. The definitions come from `pkg/metriccatalog`, which also supplies the `{metric}` enum in the OpenAPI spec.
 
 **Path Parameters:**
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `chainId` | int | Chain ID |
+
+**Response fields:**
+| Field | Description |
+|-------|-------------|
+| `metric_name` | Name to pass as `{metric}` |
+| `granularities` | Granularities with data |
+| `latest_period` | Start of the latest complete period |
+| `data_points` | Rows across all granularities |
+| `description` | What the metric measures |
+| `unit` | txs, gas, gas_per_second, txs_per_second, wei, nAVAX, USDC, addresses, contracts, messages, signers, bytes or blocks |
+| `aggregation` | How values combine across periods: `sum` (add them up), `running_total` (total through the end of each period: read the last one, never sum), `distinct_count` (distinct items per period, not additive), `average` (per-second rate), `min`, `median`, `max` (within the period, not additive) |
+| `since` | First UTC date with meaningful values, when later than genesis (omitted otherwise) |
+| `note` | Known caveat or defect (omitted when none) |
 
 **Response:**
 ```json
@@ -2953,15 +2966,21 @@ List available metrics for a chain.
   "data": [
     {
       "metric_name": "tx_count",
-      "granularities": ["hour", "day", "week"],
-      "latest_period": "2025-01-15T00:00:00Z",
-      "data_points": 365
+      "granularities": ["day", "hour", "month", "week"],
+      "latest_period": "2026-12-14T11:00:00Z",
+      "data_points": 54685,
+      "description": "Top-level transactions.",
+      "unit": "txs",
+      "aggregation": "sum"
     },
     {
-      "metric_name": "active_addresses",
-      "granularities": ["day", "week"],
-      "latest_period": "2025-01-15T00:00:00Z",
-      "data_points": 180
+      "metric_name": "exposed_eoas",
+      "granularities": ["day", "hour", "month", "week"],
+      "latest_period": "2026-12-14T11:00:00Z",
+      "data_points": 54054,
+      "description": "Distinct addresses that have sent at least one top-level transaction (their public key is on-chain), from genesis through the end of the period. Failed transactions count, and EIP-7702-delegated accounts count.",
+      "unit": "addresses",
+      "aggregation": "running_total"
     }
   ]
 }
