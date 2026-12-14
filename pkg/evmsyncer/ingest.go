@@ -1083,8 +1083,9 @@ type RevertFrame struct {
 	Value        *big.Int
 }
 
-// RevertedValueFrames returns the CALL/CREATE frames in a block that moved
-// value but were rolled back, using the same flattening as InsertTraces.
+// RevertedValueFrames returns the CALL, CREATE and SELFDESTRUCT frames in a
+// block that moved value but were rolled back, using the same flattening as
+// InsertTraces.
 func RevertedValueFrames(nb *evmrpc.NormalizedBlock) ([]RevertFrame, error) {
 	block := nb.Block
 	blockNumber, err := hexToUint32(block.Number)
@@ -1108,7 +1109,7 @@ func RevertedValueFrames(nb *evmrpc.NormalizedBlock) ([]RevertFrame, error) {
 			if !f.Reverted || f.Value == nil || f.Value.Sign() <= 0 {
 				continue
 			}
-			if f.CallType != "CALL" && f.CallType != "CREATE" && f.CallType != "CREATE2" {
+			if f.CallType != "CALL" && f.CallType != "CREATE" && f.CallType != "CREATE2" && f.CallType != "SELFDESTRUCT" {
 				continue
 			}
 			var to any

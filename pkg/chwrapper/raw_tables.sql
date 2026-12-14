@@ -113,6 +113,14 @@ CREATE TABLE IF NOT EXISTS raw_trace_reverts (
 ) ENGINE = ReplacingMergeTree
 ORDER BY (chain_id, block_number, tx_hash, trace_address);
 
+-- Block lists for revert-backfill --negative-senders, snapshotted once per run
+-- (list = its state key) so a resumed run traces the same blocks.
+CREATE TABLE IF NOT EXISTS revert_block_lists (
+    list String,
+    block_number UInt32
+) ENGINE = ReplacingMergeTree
+ORDER BY (list, block_number);
+
 -- C-Chain atomic transactions (ImportTx/ExportTx), decoded from
 -- raw_blocks.block_extra_data. They move AVAX between the C-Chain and the
 -- P/X-Chains outside the EVM, so they leave no trace. One row per AVAX

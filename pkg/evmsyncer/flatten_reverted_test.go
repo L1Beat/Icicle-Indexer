@@ -83,3 +83,25 @@ func TestRevertedValueFrames_OnlyRolledBackValueMoves(t *testing.T) {
 		t.Fatalf("unexpected frames: %+v", frames)
 	}
 }
+
+// A SELFDESTRUCT inside a rolled-back frame moved no AVAX, so it is recorded
+// like a reverted CALL. One outside the rolled-back frame is not.
+func TestRevertedValueFrames_IncludesSelfdestruct(t *testing.T) {
+	a := func(c string) string { return "0x" + repeat(c, 40) }
+	nb := &evmrpc.NormalizedBlock{
+		Block: evmrpc.Block{Number: "0x2c3c3c4", Transactions: []evmrpc.Transaction{{Hash: "0x" + repeat("ef", 32)}}},
+		Traces: []evmrpc.TraceResultOptional{{Result: &evmrpc.CallTrace{Type: "CALL", From: a("1"), To: a("2"), Calls: []evmrpc.CallTrace{
+			{Type: "CALL", From: a("2"), To: a("3"), Error: "execution reverted", Calls: []evmrpc.CallTrace{
+				{Type: "SELFDESTRUCT", From: a("3"), To: a("4"), Value: "0x11"},
+			}},
+			{Type: "SELFDESTRUCT", From: a("2"), To: a("5"), Value: "0x22"},
+		}}}},
+	}
+	frames, err := RevertedValueFrames(nb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) != 1 || frames[0].Value.Int64() != 0x11 || len(frames[0].TraceAddress) != 2 {
+		t.Fatalf("want only the rolled-back 0x11 SELFDESTRUCT, got %+v", frames)
+	}
+}
