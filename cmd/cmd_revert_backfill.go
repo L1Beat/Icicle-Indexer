@@ -38,6 +38,11 @@ type RevertBackfillOptions struct {
 	// blocks indexed with raw_traces.reverted, or a pass that only applies a
 	// change to native_balances.sql.
 	AllowUntraced bool
+	// FetchWorkers is how many runs of listed blocks are fetched at once in
+	// --negative-senders mode. 0 means 4 x Concurrency. A run waits on block,
+	// receipt and trace calls in turn, so more runs than RPC slots keep the
+	// slots busy. The fetcher still caps RPC requests at Concurrency.
+	FetchWorkers int
 }
 
 // RunRevertBackfill runs one of two resumable phases.

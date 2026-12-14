@@ -100,3 +100,18 @@ func TestNegativeSenderBlocksSQL(t *testing.T) {
 		t.Error("list query must be a single statement")
 	}
 }
+
+func TestFetchWorkers(t *testing.T) {
+	for _, c := range []struct {
+		opts RevertBackfillOptions
+		want int
+	}{
+		{RevertBackfillOptions{Concurrency: 32}, 128},
+		{RevertBackfillOptions{Concurrency: 32, FetchWorkers: 50}, 50},
+		{RevertBackfillOptions{}, 4},
+	} {
+		if got := fetchWorkers(c.opts); got != c.want {
+			t.Errorf("fetchWorkers(%+v) = %d, want %d", c.opts, got, c.want)
+		}
+	}
+}
