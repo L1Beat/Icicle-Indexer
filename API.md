@@ -3017,6 +3017,12 @@ Get time series data for a specific metric.
 - `half_limit_txs` — Transactions charged exactly half their gas limit (`gas_used = gas_limit / 2`, rounded either way), the minimum charge since Helicon. Share = `half_limit_txs / tx_count`
 - `half_limit_calls` — The same, transactions with calldata only
 - `gas_limit_short_calls`, `gas_used_short_calls`, `tx_count_short_calls` — The same sums for calldata of 1–68 bytes (a selector plus up to two words: ERC-20-style transfer/approve calls)
+- `block_bytes` — Sum of block sizes in bytes (the RLP-encoded block, header and transactions). Average = `block_bytes / block_count`
+- `block_count` — Blocks produced
+- `tx_bytes` — Sum of encoded transaction sizes in bytes (the `eth_getRawTransactionByHash` length). Recorded from 2026-12 on, no earlier history
+- `tx_count_sized` — Transactions with a recorded size. Average size = `tx_bytes / tx_count_sized`. In the period sizes started, it is lower than `tx_count`
+- `icm_signed_received_l1`, `icm_signed_received_primary` — Warp messages delivered to this chain, by source: an L1, or the Primary Network (P-, X- or C-Chain)
+- `icm_signers_min_{l1,primary}`, `icm_signers_median_{l1,primary}`, `icm_signers_max_{l1,primary}` — Signers per delivered message (bits set in the Warp signature's signer bitset). Only delivered messages are covered: messages sent from this chain are signed off-chain and land on the destination chain
 
 **Response:**
 ```json

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"strconv"
 	"strings"
@@ -397,7 +398,7 @@ func InsertTransactions(ctx context.Context, conn clickhouse.Conn, chainID uint3
 		chain_id, hash, block_number, block_hash, block_time,
 		transaction_index, nonce, from, to, value, gas_limit, gas_price,
 		gas_used, success, input, type, max_fee_per_gas, max_priority_fee_per_gas,
-		priority_fee_per_gas, base_fee_per_gas, contract_address, access_list
+		priority_fee_per_gas, base_fee_per_gas, contract_address, access_list, tx_size
 	)`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare batch: %w", err)
@@ -586,6 +587,14 @@ func InsertTransactions(ctx context.Context, conn clickhouse.Conn, chainID uint3
 				}
 			}
 
+			// Encoded size. A failure only loses the size (stored as 0 = unknown),
+			// never the transaction.
+			txSize, err := txEncodedSize(tx)
+			if err != nil {
+				slog.Warn("Could not compute tx size", "chain_id", chainID, "tx", tx.Hash, "error", err)
+				txSize = 0
+			}
+
 			// Append to batch
 			err = batch.Append(
 				chainID,
@@ -610,6 +619,7 @@ func InsertTransactions(ctx context.Context, conn clickhouse.Conn, chainID uint3
 				baseFeePerGas,
 				contractAddr,
 				accessList,
+				txSize,
 			)
 			if err != nil {
 				return fmt.Errorf("failed to append tx %s: %w", tx.Hash, err)
