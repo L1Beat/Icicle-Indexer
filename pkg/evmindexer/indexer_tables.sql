@@ -23,3 +23,13 @@ CREATE TABLE IF NOT EXISTS evm_address_first_seen (
     first_seen SimpleAggregateFunction(min, DateTime64(3, 'UTC'))
 ) ENGINE = AggregatingMergeTree()
 ORDER BY (chain_id, address);
+
+-- First-send registry: one logical row per address holding the earliest
+-- block_time it ever sent a top-level transaction (raw_txs.from). Used by the
+-- exposed_eoas metric, same min-merge design as evm_address_first_seen.
+CREATE TABLE IF NOT EXISTS evm_sender_first_seen (
+    chain_id UInt32,
+    address FixedString(20),
+    first_seen SimpleAggregateFunction(min, DateTime64(3, 'UTC'))
+) ENGINE = AggregatingMergeTree()
+ORDER BY (chain_id, address);
