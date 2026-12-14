@@ -72,8 +72,9 @@ func TestBlockRuns(t *testing.T) {
 	}
 }
 
-// The list query must match the sizing in L1B-53: nested value frames sent by
-// a currently negative address in a successful tx, bounded to [from, to).
+// The list query must match the sizing in L1B-53 (nested value frames sent by
+// a currently negative address in a successful tx) plus every value-moving
+// SELFDESTRUCT, both bounded to [from, to).
 func TestNegativeSenderBlocksSQL(t *testing.T) {
 	for _, want := range []string{
 		"INSERT INTO revert_block_lists (list, block_number)",
@@ -83,13 +84,17 @@ func TestNegativeSenderBlocksSQL(t *testing.T) {
 		"AND value > 0",
 		"AND length(trace_address) > 0",
 		"AND tx_success",
+		"AND call_type = 'SELFDESTRUCT'",
 	} {
 		if !strings.Contains(negativeSenderBlocksSQL, want) {
 			t.Errorf("list query is missing %q", want)
 		}
 	}
-	if n := strings.Count(negativeSenderBlocksSQL, "?"); n != 5 {
-		t.Errorf("list query has %d placeholders, snapshotBlockList passes 5", n)
+	if n := strings.Count(negativeSenderBlocksSQL, "?"); n != 8 {
+		t.Errorf("list query has %d placeholders, snapshotBlockList passes 8", n)
+	}
+	if n := strings.Count(negativeSenderBlocksSQL, "AND block_number >= ? AND block_number < ?"); n != 2 {
+		t.Errorf("both branches must be bounded to [from, to), found %d bounds", n)
 	}
 	if strings.Contains(negativeSenderBlocksSQL, ";") {
 		t.Error("list query must be a single statement")

@@ -13,22 +13,41 @@ import (
 	"icicle/pkg/evmsyncer"
 )
 
-// negativeSenderBlocksSQL lists the blocks in [from, to) where an address whose
-// native balance is currently negative sent value from a nested frame of a
-// successful transaction. Only a nested frame can be rolled back while its
-// transaction succeeds, so these are the blocks whose missing revert records
-// can push a sender below zero. Arguments: list, chain_id, chain_id, from, to.
+// negativeSenderBlocksSQL lists two kinds of blocks in [from, to):
+//
+//   - blocks where an address whose native balance is currently negative sent
+//     value from a nested frame of a successful transaction. Only a nested
+//     frame can be rolled back while its transaction succeeds, so these are the
+//     blocks whose missing revert records can push a sender below zero.
+//   - every block with a value-moving SELFDESTRUCT in a successful transaction.
+//     native_balances.sql counts SELFDESTRUCT, and raw_traces cannot tell a
+//     rolled-back one from a real one for history ingested before
+//     raw_traces.reverted, so all of them are re-traced. This makes the
+//     SELFDESTRUCT revert records complete for the range.
+//
+// Arguments: list, chain_id, chain_id, from, to, chain_id, from, to.
 const negativeSenderBlocksSQL = `INSERT INTO revert_block_lists (list, block_number)
 SELECT DISTINCT ? AS list, block_number
-FROM address_traces
-WHERE chain_id = ?
-  AND address IN (SELECT wallet FROM native_balances WHERE chain_id = ? AND balance < 0)
-  AND from = address
-  AND block_number >= ? AND block_number < ?
-  AND value > 0
-  AND length(trace_address) > 0
-  AND tx_success
-  AND call_type IN ('CALL', 'CREATE', 'CREATE2')
+FROM (
+    SELECT block_number
+    FROM address_traces
+    WHERE chain_id = ?
+      AND address IN (SELECT wallet FROM native_balances WHERE chain_id = ? AND balance < 0)
+      AND from = address
+      AND block_number >= ? AND block_number < ?
+      AND value > 0
+      AND length(trace_address) > 0
+      AND tx_success
+      AND call_type IN ('CALL', 'CREATE', 'CREATE2')
+    UNION ALL
+    SELECT block_number
+    FROM address_traces
+    WHERE chain_id = ?
+      AND block_number >= ? AND block_number < ?
+      AND call_type = 'SELFDESTRUCT'
+      AND value > 0
+      AND tx_success
+)
 SETTINGS max_threads = 8, max_bytes_before_external_group_by = 4000000000, max_memory_usage = 16000000000`
 
 // snapshotBlockList builds the block list for opts once and returns its name
@@ -47,7 +66,8 @@ func snapshotBlockList(ctx context.Context, conn driver.Conn, opts RevertBackfil
 		if err := conn.Exec(ctx, `DELETE FROM revert_block_lists WHERE list = ?`, list); err != nil {
 			return "", 0, fmt.Errorf("clear list: %w", err)
 		}
-		if err := conn.Exec(ctx, negativeSenderBlocksSQL, list, opts.ChainID, opts.ChainID, opts.From, opts.To); err != nil {
+		if err := conn.Exec(ctx, negativeSenderBlocksSQL, list, opts.ChainID, opts.ChainID, opts.From, opts.To,
+			opts.ChainID, opts.From, opts.To); err != nil {
 			return "", 0, fmt.Errorf("build list: %w", err)
 		}
 		if err := saveBackfillState(ctx, conn, list, 0, 1); err != nil {
