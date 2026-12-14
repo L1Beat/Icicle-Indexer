@@ -2702,7 +2702,7 @@ const docTemplate = `{
         },
         "/api/v1/metrics/evm/{chainId}/timeseries": {
             "get": {
-                "description": "Get a list of available time series metrics for a chain",
+                "description": "Lists the time series metrics that have data for a chain, with each metric's definition: description, unit, aggregation (how values combine across periods), and since/note where they apply.",
                 "produces": [
                     "application/json"
                 ],
@@ -2776,7 +2776,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Metric name (e.g., tx_count, gas_used)",
+                        "description": "Metric name. The allowed names and their definitions are listed by /api/v1/metrics/evm/{chainId}/timeseries.",
                         "name": "metric",
                         "in": "path",
                         "required": true
@@ -4435,9 +4435,28 @@ const docTemplate = `{
         "api.AvailableMetric": {
             "type": "object",
             "properties": {
+                "aggregation": {
+                    "description": "How values combine across periods. sum: add them up. running_total: total\nfrom genesis through the end of each period, read the last one.\ndistinct_count: distinct items per period, not additive. average: a mean\nwithin the period (a per-second rate or a per-transaction mean), not\nadditive. min, median, max: within the period, not additive.",
+                    "type": "string",
+                    "enum": [
+                        "sum",
+                        "running_total",
+                        "distinct_count",
+                        "average",
+                        "min",
+                        "median",
+                        "max"
+                    ],
+                    "example": "sum"
+                },
                 "data_points": {
                     "type": "integer",
                     "example": 365
+                },
+                "description": {
+                    "description": "What the metric measures.",
+                    "type": "string",
+                    "example": "Top-level transactions."
                 },
                 "granularities": {
                     "type": "array",
@@ -4456,6 +4475,20 @@ const docTemplate = `{
                 "metric_name": {
                     "type": "string",
                     "example": "tx_count"
+                },
+                "note": {
+                    "description": "Known caveat or defect, if any.",
+                    "type": "string"
+                },
+                "since": {
+                    "description": "First UTC date with meaningful values, when later than the chain's genesis.",
+                    "type": "string",
+                    "example": "2026-12-14"
+                },
+                "unit": {
+                    "description": "Unit of each value: txs, gas, gas_per_second, txs_per_second, wei, nAVAX,\nUSDC, addresses, contracts, messages, signers, bytes, blocks.",
+                    "type": "string",
+                    "example": "txs"
                 }
             }
         },
