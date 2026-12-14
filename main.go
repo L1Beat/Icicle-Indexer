@@ -347,6 +347,7 @@ func main() {
 			opts.SQLDir, _ = command.Flags().GetString("sql-dir")
 			opts.NegativeSenders, _ = command.Flags().GetBool("negative-senders")
 			opts.AllowUntraced, _ = command.Flags().GetBool("allow-untraced")
+			opts.FetchWorkers, _ = command.Flags().GetInt("fetch-workers")
 			cmd.RunRevertBackfill(ctx, opts)
 		},
 	}
@@ -361,6 +362,7 @@ func main() {
 	revertBackfillCmd.Flags().Uint32("recompute-chunk", 20000, "Blocks per recompute step")
 	revertBackfillCmd.Flags().String("sql-dir", "sql", "Directory holding evm_incremental/native_balances.sql")
 	revertBackfillCmd.Flags().Bool("negative-senders", false, "Trace only blocks where a negative-balance address sent value from a nested frame, plus every block with a value-moving SELFDESTRUCT (list snapshotted on first run; --chunk counts listed blocks)")
+	revertBackfillCmd.Flags().Int("fetch-workers", 0, "With --negative-senders: block runs fetched at once (0 = 4 x --concurrency; RPC requests stay capped at --concurrency)")
 	revertBackfillCmd.Flags().Bool("allow-untraced", false, "With --recompute: run on a range whose trace phase never ran (e.g. to apply a native_balances.sql change)")
 
 	atomicBackfillCmd := &cobra.Command{

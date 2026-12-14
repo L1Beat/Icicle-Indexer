@@ -96,6 +96,14 @@ func blockRuns(blocks []uint32) [][2]uint32 {
 	return runs
 }
 
+// fetchWorkers returns how many runs traceListedReverts fetches at once.
+func fetchWorkers(opts RevertBackfillOptions) int {
+	if opts.FetchWorkers > 0 {
+		return opts.FetchWorkers
+	}
+	return 4 * max(opts.Concurrency, 1)
+}
+
 // fetchRuns fetches every run with up to workers runs in flight. The fetcher
 // bounds the RPC requests across all of them. Blocks come back in run order.
 func fetchRuns(fetcher *evmrpc.Fetcher, runs [][2]uint32, workers int) ([]*evmrpc.NormalizedBlock, error) {
@@ -201,7 +209,7 @@ func traceListedReverts(ctx context.Context, conn driver.Conn, opts RevertBackfi
 			break
 		}
 
-		fetched, err := fetchRuns(fetcher, blockRuns(blocks), opts.Concurrency)
+		fetched, err := fetchRuns(fetcher, blockRuns(blocks), fetchWorkers(opts))
 		if err != nil {
 			return err
 		}
