@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS raw_txs (
 ) ENGINE = MergeTree()
 ORDER BY (chain_id, block_number);
 
+-- Encoded transaction size in bytes (the eth_getRawTransactionByHash length),
+-- rebuilt from the RPC fields at ingest. 0 = unknown: rows indexed before this
+-- column existed, and tx types the indexer does not encode.
+ALTER TABLE raw_txs ADD COLUMN IF NOT EXISTS tx_size UInt32 DEFAULT 0;
+
 -- Traces table - flattened trace calls
 CREATE TABLE IF NOT EXISTS raw_traces (
     chain_id UInt32,  -- Multiple chains in same tables

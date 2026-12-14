@@ -157,8 +157,11 @@ WHERE chain_id = {chain_id:UInt32}
 - **deployers** - Unique contract deployers (regular + cumulative)
 - **contracts** - Contracts deployed in period (regular + cumulative)
 - **exposed_eoas** - Cumulative distinct transaction senders, via the evm_sender_first_seen registry (cumulative only)
+- **block_stats** - block_bytes and block_count from raw_blocks (regular only)
+- **tx_size_stats** - tx_bytes and tx_count_sized from raw_txs.tx_size, recorded at ingest from 2026-12 on (regular only)
 
 ### ICM (Interchain Messaging) Metrics
+- **icm_signers** - Warp messages delivered to the chain and min/median/max signers per message, split by source (l1 vs primary), decoded from the Warp precompile's access-list predicates (regular only)
 - **icm_total** - Total ICM messages (sent + received) (regular only)
 - **icm_sent** - ICM messages sent (regular only)
 - **icm_received** - ICM messages received (regular only)
