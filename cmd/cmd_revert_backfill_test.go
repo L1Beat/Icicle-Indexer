@@ -30,3 +30,68 @@ func TestRecomputeInsertSQLFromIndexerFile(t *testing.T) {
 		t.Fatal("a file without the reverted filters must be rejected")
 	}
 }
+
+// Both trace branches count SELFDESTRUCT transfers, and the recompute keeps
+// that filter: the beneficiary is credited and the destructed contract debited.
+func TestNativeBalancesCountSelfdestruct(t *testing.T) {
+	b, err := os.ReadFile("../sql/evm_incremental/native_balances.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := recomputeInsertSQL(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "call_type IN ('CALL', 'CREATE', 'CREATE2', 'SELFDESTRUCT')"
+	if n := strings.Count(q, want); n != 2 {
+		t.Fatalf("%s appears %d times in the INSERT, want 2 (deposit and withdrawal branches)", want, n)
+	}
+}
+
+func TestBlockRuns(t *testing.T) {
+	cases := []struct {
+		in   []uint32
+		want [][2]uint32
+	}{
+		{nil, nil},
+		{[]uint32{7}, [][2]uint32{{7, 7}}},
+		{[]uint32{1, 2, 3}, [][2]uint32{{1, 3}}},
+		{[]uint32{1, 2, 4, 5, 9}, [][2]uint32{{1, 2}, {4, 5}, {9, 9}}},
+		{[]uint32{0, 46385860, 46386228, 46386229}, [][2]uint32{{0, 0}, {46385860, 46385860}, {46386228, 46386229}}},
+	}
+	for _, c := range cases {
+		got := blockRuns(c.in)
+		if len(got) != len(c.want) {
+			t.Fatalf("blockRuns(%v) = %v, want %v", c.in, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("blockRuns(%v) = %v, want %v", c.in, got, c.want)
+			}
+		}
+	}
+}
+
+// The list query must match the sizing in L1B-53: nested value frames sent by
+// a currently negative address in a successful tx, bounded to [from, to).
+func TestNegativeSenderBlocksSQL(t *testing.T) {
+	for _, want := range []string{
+		"INSERT INTO revert_block_lists (list, block_number)",
+		"SELECT wallet FROM native_balances WHERE chain_id = ? AND balance < 0",
+		"AND from = address",
+		"AND block_number >= ? AND block_number < ?",
+		"AND value > 0",
+		"AND length(trace_address) > 0",
+		"AND tx_success",
+	} {
+		if !strings.Contains(negativeSenderBlocksSQL, want) {
+			t.Errorf("list query is missing %q", want)
+		}
+	}
+	if n := strings.Count(negativeSenderBlocksSQL, "?"); n != 5 {
+		t.Errorf("list query has %d placeholders, snapshotBlockList passes 5", n)
+	}
+	if strings.Contains(negativeSenderBlocksSQL, ";") {
+		t.Error("list query must be a single statement")
+	}
+}

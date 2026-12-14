@@ -30,6 +30,14 @@ type RevertBackfillOptions struct {
 	Recompute      bool   // phase 2: rebuild native_balance_changes from the recorded reverts
 	RecomputeChunk uint32 // blocks per recompute step
 	SQLDir         string // where sql/evm_incremental/native_balances.sql lives
+	// NegativeSenders re-traces only the blocks in [From, To) where an address
+	// whose native balance is negative sent value from a nested frame, instead
+	// of every block. TraceChunk then counts listed blocks.
+	NegativeSenders bool
+	// AllowUntraced lets --recompute run on a range whose trace phase never ran:
+	// blocks indexed with raw_traces.reverted, or a pass that only applies a
+	// change to native_balances.sql.
+	AllowUntraced bool
 }
 
 // RunRevertBackfill runs one of two resumable phases.
@@ -70,7 +78,11 @@ func RunRevertBackfill(ctx context.Context, opts RevertBackfillOptions) {
 	if opts.RPC == "" {
 		log.Fatalf("revert-backfill: no RPC (set --rpc or add the chain to config.yaml)")
 	}
-	if err := traceReverts(ctx, conn, opts); err != nil {
+	trace := traceReverts
+	if opts.NegativeSenders {
+		trace = traceListedReverts
+	}
+	if err := trace(ctx, conn, opts); err != nil {
 		log.Fatalf("revert-backfill trace: %v", err)
 	}
 }
@@ -93,17 +105,7 @@ func traceReverts(ctx context.Context, conn driver.Conn, opts RevertBackfillOpti
 		return nil
 	}
 
-	fetcher := evmrpc.NewFetcher(evmrpc.FetcherOptions{
-		RpcURL:         opts.RPC,
-		ChainID:        opts.ChainID,
-		ChainName:      "revert-backfill",
-		MaxConcurrency: opts.Concurrency,
-		MaxRetries:     20,
-		RetryDelay:     500 * time.Millisecond,
-		BatchSize:      100,
-		DebugBatchSize: opts.DebugBatch,
-		Ctx:            ctx, // a stop interrupts in-flight traces and retry waits
-	})
+	fetcher := newRevertFetcher(ctx, opts)
 	defer fetcher.Close()
 
 	slog.Info("revert-backfill: tracing", "chain_id", opts.ChainID, "from", next, "to", opts.To)
@@ -150,6 +152,20 @@ func traceReverts(ctx context.Context, conn driver.Conn, opts RevertBackfillOpti
 	}
 	slog.Info("revert-backfill: trace phase complete", "frames", total, "took", time.Since(start).Round(time.Second))
 	return nil
+}
+
+func newRevertFetcher(ctx context.Context, opts RevertBackfillOptions) *evmrpc.Fetcher {
+	return evmrpc.NewFetcher(evmrpc.FetcherOptions{
+		RpcURL:         opts.RPC,
+		ChainID:        opts.ChainID,
+		ChainName:      "revert-backfill",
+		MaxConcurrency: opts.Concurrency,
+		MaxRetries:     20,
+		RetryDelay:     500 * time.Millisecond,
+		BatchSize:      100,
+		DebugBatchSize: opts.DebugBatch,
+		Ctx:            ctx, // a stop interrupts in-flight traces and retry waits
+	})
 }
 
 func insertReverts(ctx context.Context, conn driver.Conn, chainID uint32, frames []evmsyncer.RevertFrame) error {
@@ -203,12 +219,14 @@ func recomputeInsertSQL(fileSQL string) (string, error) {
 }
 
 func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertBackfillOptions) error {
-	_, traced, found, err := loadBackfillState(ctx, conn, revertStateKey("trace", opts))
-	if err != nil {
-		return err
-	}
-	if !found || traced < opts.To {
-		return fmt.Errorf("trace phase for %d-%d is not complete (at %d), run it first", opts.From, opts.To, traced)
+	if !opts.AllowUntraced {
+		_, traced, found, err := loadBackfillState(ctx, conn, revertStateKey("trace", opts))
+		if err != nil {
+			return err
+		}
+		if !found || traced < opts.To {
+			return fmt.Errorf("trace phase for %d-%d is not complete (at %d), run it first or pass --allow-untraced", opts.From, opts.To, traced)
+		}
 	}
 	fileSQL, err := os.ReadFile(filepath.Join(opts.SQLDir, "evm_incremental", "native_balances.sql"))
 	if err != nil {

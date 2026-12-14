@@ -61,7 +61,8 @@ FROM (
     -- ========================================================================
     -- INCOMING VALUE (DEPOSITS) from traces
     -- ========================================================================
-    -- Value received via CALL or as contract creation
+    -- Value received via CALL, as contract creation, or as the beneficiary of a
+    -- SELFDESTRUCT (from = the destructed contract, value = its balance)
     SELECT
         to as wallet,
         value as deposit_amount,
@@ -77,14 +78,17 @@ FROM (
       AND value > 0
       AND tx_success = true
       AND NOT reverted  -- frame or an ancestor failed: the transfer was rolled back
-      AND call_type IN ('CALL', 'CREATE', 'CREATE2')
+      AND call_type IN ('CALL', 'CREATE', 'CREATE2', 'SELFDESTRUCT')
 
     UNION ALL
 
     -- ========================================================================
     -- OUTGOING VALUE (WITHDRAWALS) from traces
     -- ========================================================================
-    -- Value sent via CALL or contract creation
+    -- Value sent via CALL, contract creation, or SELFDESTRUCT. A contract that
+    -- names itself as beneficiary nets to zero, which is right under EIP-6780.
+    -- Before EIP-6780 activated on the chain that balance was burned instead,
+    -- which this leaves counted (rare).
     SELECT
         from as wallet,
         toUInt256(0) as deposit_amount,
@@ -99,7 +103,7 @@ FROM (
       AND value > 0
       AND tx_success = true
       AND NOT reverted  -- frame or an ancestor failed: the transfer was rolled back
-      AND call_type IN ('CALL', 'CREATE', 'CREATE2')
+      AND call_type IN ('CALL', 'CREATE', 'CREATE2', 'SELFDESTRUCT')
 
     UNION ALL
 
