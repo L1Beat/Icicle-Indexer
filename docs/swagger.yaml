@@ -42,8 +42,9 @@ definitions:
         description: |-
           How values combine across periods. sum: add them up. running_total: total
           from genesis through the end of each period, read the last one.
-          distinct_count: distinct items per period, not additive. average: a
-          per-second rate. min, median, max: within the period, not additive.
+          distinct_count: distinct items per period, not additive. average: a mean
+          within the period (a per-second rate or a per-transaction mean), not
+          additive. min, median, max: within the period, not additive.
         enum:
         - sum
         - running_total

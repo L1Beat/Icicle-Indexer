@@ -24,7 +24,9 @@ const (
 	// DistinctCount: distinct items within the period. Not additive: the same
 	// item can appear in several periods.
 	DistinctCount = "distinct_count"
-	// Average: a per-second rate averaged over the period.
+	// Average: a mean within the period, such as a per-second rate (avg_tps)
+	// or a per-transaction mean (avg_gas_price). Not additive: weight by the
+	// period length or transaction count to combine periods.
 	Average = "average"
 	// Min, Median, Max: an extreme or median within the period. Not additive.
 	Min    = "min"

@@ -4434,7 +4434,7 @@
             "type": "object",
             "properties": {
                 "aggregation": {
-                    "description": "How values combine across periods. sum: add them up. running_total: total\nfrom genesis through the end of each period, read the last one.\ndistinct_count: distinct items per period, not additive. average: a\nper-second rate. min, median, max: within the period, not additive.",
+                    "description": "How values combine across periods. sum: add them up. running_total: total\nfrom genesis through the end of each period, read the last one.\ndistinct_count: distinct items per period, not additive. average: a mean\nwithin the period (a per-second rate or a per-transaction mean), not\nadditive. min, median, max: within the period, not additive.",
                     "type": "string",
                     "enum": [
                         "sum",

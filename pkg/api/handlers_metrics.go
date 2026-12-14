@@ -37,8 +37,9 @@ type AvailableMetric struct {
 	Unit string `json:"unit" example:"txs"`
 	// How values combine across periods. sum: add them up. running_total: total
 	// from genesis through the end of each period, read the last one.
-	// distinct_count: distinct items per period, not additive. average: a
-	// per-second rate. min, median, max: within the period, not additive.
+	// distinct_count: distinct items per period, not additive. average: a mean
+	// within the period (a per-second rate or a per-transaction mean), not
+	// additive. min, median, max: within the period, not additive.
 	Aggregation string `json:"aggregation" enums:"sum,running_total,distinct_count,average,min,median,max" example:"sum"`
 	// First UTC date with meaningful values, when later than the chain's genesis.
 	Since string `json:"since,omitempty" example:"2026-12-14"`

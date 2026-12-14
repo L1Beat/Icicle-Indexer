@@ -2956,7 +2956,7 @@ List the metrics that have data for a chain, each with its definition. The defin
 | `data_points` | Rows across all granularities |
 | `description` | What the metric measures |
 | `unit` | txs, gas, gas_per_second, txs_per_second, wei, nAVAX, USDC, addresses, contracts, messages, signers, bytes or blocks |
-| `aggregation` | How values combine across periods: `sum` (add them up), `running_total` (total through the end of each period: read the last one, never sum), `distinct_count` (distinct items per period, not additive), `average` (per-second rate), `min`, `median`, `max` (within the period, not additive) |
+| `aggregation` | How values combine across periods: `sum` (add them up), `running_total` (total through the end of each period: read the last one, never sum), `distinct_count` (distinct items per period, not additive), `average` (a mean within the period, such as `avg_tps` per second or `avg_gas_price` per transaction; not additive), `min`, `median`, `max` (within the period, not additive) |
 | `since` | First UTC date with meaningful values, when later than genesis (omitted otherwise) |
 | `note` | Known caveat or defect (omitted when none) |
 
