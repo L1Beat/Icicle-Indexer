@@ -79,6 +79,23 @@ func TestGasPriceBackfillAgainstClickHouse(t *testing.T) {
 			toDateTime64('2026-12-01 00:00:00', 3, 'UTC') + toIntervalMinute(30 * number),
 			unhex(repeat('aa', 20)), 1000, 20000000000, 19000000000, if(number + 1 = 7, 0, 2), true FROM numbers(100)`))
 
+	balance := func(step string, want int64) {
+		t.Helper()
+		var bal big.Int
+		must(conn.QueryRow(ctx, `SELECT balance FROM native_balances WHERE wallet = unhex(repeat('aa', 20))`).Scan(&bal))
+		if bal.Int64() != want*gwei {
+			t.Errorf("%s: balance = %s, want %d gwei", step, bal.String(), want)
+		}
+	}
+	const uncorrected, corrected = -1000 * 100 * 20, -1000 * (50*20 + 50*15)
+	recompute := RevertBackfillOptions{ChainID: 43114, From: 1, To: 101, Recompute: true, RecomputeChunk: 20, AllowUntraced: true, SQLDir: "../sql"}
+	for from := uint32(1); from < 100; from += 20 {
+		must(conn.Exec(ctx, insertSQL, clickhouse.Named("chain_id", uint32(43114)),
+			clickhouse.Named("from_block", from), clickhouse.Named("to_block", from+19)))
+	}
+	must(recomputeNativeBalances(ctx, conn, recompute))
+	balance("recompute before the corrections", uncorrected)
+
 	calls, failAt := 0, 3
 	fetch := func(blocks []uint32) (map[string]uint64, error) {
 		if calls++; calls == failAt {
@@ -112,14 +129,21 @@ func TestGasPriceBackfillAgainstClickHouse(t *testing.T) {
 		t.Errorf("corrections: %d rows, %d, %d", n, lo, hi)
 	}
 
-	// Balance: 50 txs at 20 gwei and 50 at 15.
-	must(conn.Exec(ctx, insertSQL, clickhouse.Named("chain_id", uint32(43114)),
-		clickhouse.Named("from_block", uint32(1)), clickhouse.Named("to_block", uint32(100))))
-	var bal big.Int
-	must(conn.QueryRow(ctx, `SELECT balance FROM native_balances WHERE wallet = unhex(repeat('aa', 20))`).Scan(&bal))
-	if want := int64(-1000 * (50*20 + 50*15) * gwei); bal.Int64() != want {
-		t.Errorf("balance = %s, want %d", bal.String(), want)
-	}
+	// The same range is already recomputed: the corrections must reach it anyway.
+	must(recomputeNativeBalances(ctx, conn, recompute))
+	balance("recompute after the corrections", corrected)
+
+	// Also when the earlier run was stopped inside step 41-60, rows deleted.
+	must(saveBackfillState(ctx, conn, revertStateKey("recompute-prices", recompute), 0, 0))
+	must(saveBackfillState(ctx, conn, revertStateKey("recompute", recompute), 60, 41))
+	must(conn.Exec(ctx, `DELETE FROM native_balance_changes WHERE from_block = 41`))
+	must(recomputeNativeBalances(ctx, conn, recompute))
+	balance("recompute over an interrupted one", corrected)
+
+	// With the same corrections a finished range is left alone.
+	must(conn.Exec(ctx, `DELETE FROM native_balance_changes WHERE from_block = 41`))
+	must(recomputeNativeBalances(ctx, conn, recompute))
+	balance("finished range", corrected*4/5)
 
 	// 100 blocks cover 1 Dec and 2 Dec (48 each) and 2 hours of 3 Dec. Only the
 	// first day is processed, so the rebuild must stop there.

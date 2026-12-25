@@ -196,6 +196,14 @@ func insertReverts(ctx context.Context, conn driver.Conn, chainID uint32, frames
 	return chwrapper.RetryableBatchSend(batch)
 }
 
+// countPriceFixes returns how many gas price corrections cover [From, To).
+func countPriceFixes(ctx context.Context, conn driver.Conn, opts RevertBackfillOptions) (uint32, error) {
+	var n uint32
+	err := conn.QueryRow(ctx, `SELECT toUInt32(uniqExact(hash)) FROM raw_tx_gas_prices
+		WHERE chain_id = ? AND block_number >= ? AND block_number < ?`, opts.ChainID, opts.From, opts.To).Scan(&n)
+	return n, err
+}
+
 // revertAntiJoin is appended after every "AND NOT reverted" in the indexer's
 // native_balances INSERT so recorded reverted frames are left out as well.
 const revertAntiJoin = `
@@ -281,10 +289,48 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 	// Between steps the state holds pending 0 and next >= 1, so pending >= next
 	// means a step was interrupted, including one that ends at block 0.
 	resume := found && next >= opts.From && pending >= next && pending < opts.To
-	if !found || next < opts.From {
+	// Progress made with other gas price corrections does not count: those blocks
+	// still hold the old gas cost.
+	pricesKey := revertStateKey("recompute-prices", opts)
+	prices, err := countPriceFixes(ctx, conn, opts)
+	if err != nil {
+		return err
+	}
+	_, usedPrices, _, err := loadBackfillState(ctx, conn, pricesKey)
+	if err != nil {
+		return err
+	}
+	restart := found && usedPrices != prices
+	if restart && resume {
+		// Its rows may be gone already, so finish it before starting over.
+		stepEnd, err := resumedStepEnd(ctx, conn, opts.ChainID, next, pending)
+		if err != nil {
+			return err
+		}
+		if stepEnd >= opts.To {
+			return fmt.Errorf("interrupted step %d-%d overlaps rows up to %d, past --to %d", next, pending, stepEnd, opts.To)
+		}
+		if err := saveBackfillState(ctx, conn, key, stepEnd, next); err != nil {
+			return err
+		}
+		if err := rebuildBalanceRange(ctx, conn, insertSQL, opts.ChainID, next, stepEnd); err != nil {
+			return err
+		}
+		resume = false
+	}
+	if !found || next < opts.From || restart {
 		if next, err = firstStepBlock(ctx, conn, opts.ChainID, opts.From); err != nil {
 			return err
 		}
+	}
+	if restart {
+		slog.Info("revert-backfill: gas price corrections changed, starting over", "corrections", prices, "before", usedPrices)
+		if err := saveBackfillState(ctx, conn, key, 0, next); err != nil {
+			return err
+		}
+	}
+	if err := saveBackfillState(ctx, conn, pricesKey, 0, prices); err != nil {
+		return err
 	}
 
 	slog.Info("revert-backfill: recomputing native_balance_changes", "chain_id", opts.ChainID, "from", next, "to", opts.To)

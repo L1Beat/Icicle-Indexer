@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
-	"os"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -45,12 +44,6 @@ var gasPriceMetrics = []string{"fees_burned_total", "fees_burned_base", "fees_pa
 func RunGasPriceBackfill(ctx context.Context, opts GasPriceBackfillOptions) {
 	if opts.To <= opts.From {
 		log.Fatalf("gas-price-backfill: --to (%d) must be above --from (%d)", opts.To, opts.From)
-	}
-	// The metric rebuild reads months of raw_txs in one query.
-	for _, k := range []string{"CH_READ_TIMEOUT_SEC", "CH_QUERY_TIMEOUT_SEC"} {
-		if os.Getenv(k) == "" {
-			os.Setenv(k, "3600")
-		}
 	}
 	conn, err := chwrapper.Connect()
 	if err != nil {
