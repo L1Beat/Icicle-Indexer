@@ -57,16 +57,28 @@ func overlapClusters(ranges []blockRange) []blockRange {
 }
 
 // loadBlockRanges returns the distinct row ranges that overlap [from, to],
-// sorted. skipAtomicOnly leaves out one-block rows without trace or gas
-// amounts: atomic-backfill adds those inside wider ranges for wallets that have
-// no other row there, so they double count nothing.
+// sorted. skipAtomicOnly leaves out the rows atomic-backfill adds inside wider
+// ranges: one block, no trace or gas amounts, and no wider row of the same
+// wallet over that block. They double count nothing.
 func loadBlockRanges(ctx context.Context, conn driver.Conn, chainID, from, to uint32, skipAtomicOnly bool) ([]blockRange, error) {
 	q := `SELECT DISTINCT from_block, to_block FROM native_balance_changes
 		WHERE chain_id = ? AND to_block >= ? AND from_block <= ?`
+	args := []any{chainID, from, to}
 	if skipAtomicOnly {
-		q += ` AND (to_block > from_block OR deposits > 0 OR withdrawals > 0 OR gas_spent > 0)`
+		const atomicOnly = `SELECT wallet, from_block AS block FROM native_balance_changes
+			WHERE chain_id = ? AND to_block >= ? AND from_block <= ?
+			  AND to_block = from_block AND deposits = 0 AND withdrawals = 0 AND gas_spent = 0`
+		q += ` AND (to_block > from_block OR deposits > 0 OR withdrawals > 0 OR gas_spent > 0)
+			UNION DISTINCT
+			SELECT DISTINCT a.block AS from_block, a.block AS to_block
+			FROM (SELECT wallet, from_block, to_block FROM native_balance_changes
+				WHERE chain_id = ? AND to_block >= ? AND from_block <= ? AND to_block > from_block
+				  AND wallet IN (SELECT wallet FROM (` + atomicOnly + `))) w
+			INNER JOIN (` + atomicOnly + `) a ON w.wallet = a.wallet
+			WHERE w.from_block <= a.block AND w.to_block >= a.block`
+		args = append(args, chainID, from, to, chainID, from, to, chainID, from, to)
 	}
-	rows, err := conn.Query(ctx, q+` ORDER BY from_block, to_block`, chainID, from, to)
+	rows, err := conn.Query(ctx, `SELECT from_block, to_block FROM (`+q+`) ORDER BY from_block, to_block`, args...)
 	if err != nil {
 		return nil, err
 	}

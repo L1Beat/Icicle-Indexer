@@ -261,6 +261,9 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 	if err != nil {
 		return err
 	}
+	// Between steps the state holds pending 0 and next >= 1, so pending >= next
+	// means a step was interrupted, including one that ends at block 0.
+	resume := found && next >= opts.From && pending >= next && pending < opts.To
 	if !found || next < opts.From {
 		if next, err = firstStepBlock(ctx, conn, opts.ChainID, opts.From); err != nil {
 			return err
@@ -283,7 +286,7 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 		}
 		next = stepFrom
 		var stepEnd uint32
-		if pending > 0 && pending >= next && pending < opts.To {
+		if resume {
 			// Resume an interrupted step, widened if its saved end cuts a row.
 			if stepEnd, err = resumedStepEnd(ctx, conn, opts.ChainID, next, pending); err != nil {
 				return err
@@ -306,7 +309,7 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 				return err
 			}
 		}
-		pending = 0
+		resume = false
 		if err := rebuildBalanceRange(ctx, conn, insertSQL, opts.ChainID, next, stepEnd); err != nil {
 			return err
 		}

@@ -186,6 +186,20 @@ func TestRecomputeAgainstClickHouse(t *testing.T) {
 	}
 	check("repair of a one-block step")
 
+	// So is an atomic-only row whose wallet the surviving row already covers.
+	oldLayout()
+	exec(conn, `DELETE FROM native_balance_changes WHERE from_block = 21`)
+	build(21, 40)
+	exec(conn, `INSERT INTO native_balance_changes (chain_id, wallet, from_block, to_block, atomic_in)
+		VALUES (43114, unhex(repeat('cc', 20)), 21, 21, 5000000000)`)
+	if got := balance(c); got != 10000000000 {
+		t.Fatalf("atomic-only duplicate: cc.. = %d, want 10000000000", got)
+	}
+	if err := recomputeNativeBalances(ctx, conn, repair); err != nil {
+		t.Fatal(err)
+	}
+	check("repair of an atomic-only duplicate")
+
 	// The atomic-only row on its own is left alone.
 	oldLayout()
 	if err := recomputeNativeBalances(ctx, conn, repair); err != nil {
@@ -221,6 +235,21 @@ func TestRecomputeAgainstClickHouse(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("continued old run")
+
+	// A step that ends at block 0, stopped between its delete and its insert.
+	oldLayout()
+	exec(conn, `INSERT INTO raw_traces (chain_id, block_number, tx_hash, from, to, value, tx_success, call_type)
+		VALUES (43114, 0, unhex(repeat('ff', 32)), unhex(repeat('bb', 20)), unhex(repeat('dd', 20)), 7, true, 'CALL')`)
+	if err := saveBackfillState(ctx, conn, revertStateKey("recompute", resumed), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := recomputeNativeBalances(ctx, conn, resumed); err != nil {
+		t.Fatal(err)
+	}
+	check("resumed block 0 step")
+	if got := balance(strings.Repeat("dd", 20)); got != 7 {
+		t.Errorf("resumed block 0 step: dd.. = %d, want 7", got)
+	}
 
 	// A repair stopped between its delete and its insert finishes on re-run.
 	key := revertStateKey("repair", repair)
