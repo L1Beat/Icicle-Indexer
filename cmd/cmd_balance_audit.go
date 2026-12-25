@@ -88,7 +88,12 @@ func (o BalanceAuditOptions) revertOptions() RevertBackfillOptions {
 		Concurrency: o.Concurrency, DebugBatch: o.DebugBatch, SQLDir: o.SQLDir}
 }
 
+// key names the state of one audit. The two wallet selections are separate
+// audits, each with its own progress, results and blocks.
 func (o BalanceAuditOptions) key(phase string) string {
+	if o.AllWallets {
+		phase += "-all"
+	}
 	return fmt.Sprintf("balance-%s:%d:%d", phase, o.ChainID, o.To)
 }
 
@@ -347,11 +352,26 @@ func locateBlocks(ctx context.Context, conn driver.Conn, chainID, last uint32, w
 			balance.Add(balance, ranges[next].Net)
 		}
 		r := ranges[i]
-		perBlock, err := loadDeltas(ctx, conn, blockDeltasSQL, chainID, address[2:], r.From, r.To, chainID, r.From, r.To,
+		perBlock, err := loadDeltas(ctx, conn, blockDeltasSQL, chainID, address[2:], r.From, r.To,
+			chainID, r.From, r.To, chainID, r.From, r.To,
 			chainID, address[2:], r.From, r.To, chainID, r.From, r.To,
 			chainID, address[2:], r.From, r.To)
 		if err != nil {
 			return nil, err
+		}
+		sum := new(big.Int)
+		for _, d := range perBlock {
+			sum.Add(sum, d.Net)
+		}
+		if sum.Cmp(r.Net) != 0 {
+			// The blocks do not add up to the row, so halving could name the wrong
+			// one. Re-tracing them all is slower but misses nothing.
+			slog.Warn("balance-audit: traces do not add up to the balance row, listing all its blocks", "wallet", address,
+				"blocks", fmt.Sprintf("%d-%d", r.From, r.To), "listed", len(perBlock))
+			for _, d := range perBlock {
+				blocks = append(blocks, d.To)
+			}
+			continue
 		}
 		bad, _, _, err := badDeltas(address, perBlock, new(big.Int).Set(balance), before[i], after[i], fetch)
 		if err != nil {
@@ -371,8 +391,12 @@ const blockDeltasSQL = `SELECT block_number, block_number, sum(net) FROM (
 	FROM (SELECT * FROM address_traces FINAL
 		WHERE chain_id = ? AND address = unhex(?) AND block_number >= ? AND block_number <= ?)
 	WHERE value > 0 AND tx_success AND call_type IN ('CALL', 'CREATE', 'CREATE2', 'SELFDESTRUCT')
-		AND (tx_hash, trace_address) NOT IN (SELECT tx_hash, trace_address FROM raw_trace_reverts
-			WHERE chain_id = ? AND block_number >= ? AND block_number <= ?)
+		AND (tx_hash, trace_address) NOT IN (
+			SELECT tx_hash, trace_address FROM raw_trace_reverts
+			WHERE chain_id = ? AND block_number >= ? AND block_number <= ?
+			UNION ALL
+			SELECT tx_hash, trace_address FROM raw_traces
+			WHERE chain_id = ? AND block_number >= ? AND block_number <= ? AND reverted AND value > 0)
 	UNION ALL
 	SELECT t.block_number AS block_number,
 		-toInt256(toUInt256(t.gas_used) * toUInt256(if(c.charged > 0, c.charged, t.gas_price))) AS net

@@ -97,6 +97,9 @@ func TestBalanceAuditAgainstClickHouse(t *testing.T) {
 	insert(bb, cc, 10, "[]", "1")
 	insert(cc, dd, 3, "[0]", "1")
 	insert(cc, dd, 5, "[1,0]", "number + 1 IN (33, 71)")
+	// Rolled back too, but already marked, as the live indexer does.
+	must(conn.Exec(ctx, `INSERT INTO raw_traces (chain_id, block_number, tx_hash, trace_address, from, to, value, tx_success, call_type, reverted)
+		SELECT 43114, arrayJoin([28, 36, 66]) AS n, unhex(leftPad(hex(n), 64, '0')), [2,0], unhex(repeat('cc', 20)), unhex(repeat('dd', 20)), 50, true, 'CALL', true`))
 	must(conn.Exec(ctx, `INSERT INTO raw_txs (chain_id, hash, block_number, from, gas_used, gas_price, success)
 		SELECT 43114, unhex(leftPad(hex(number + 1), 64, '0')), number + 1, unhex(repeat('bb', 20)), 1, 1, true FROM numbers(100)`))
 	for from := uint32(1); from < 100; from += 20 {
@@ -225,5 +228,20 @@ func TestBalanceAuditAgainstClickHouse(t *testing.T) {
 	must(auditBalances(ctx, conn, opts, fetch))
 	if n, blocks := listed(); n != 0 || len(blocks) != 0 {
 		t.Errorf("second audit found %d wallets, blocks %v", n, blocks)
+	}
+
+	// --all-wallets is an audit of its own, not the finished one.
+	all := opts
+	all.AllWallets = true
+	if err := fixAuditedBalances(ctx, conn, all, fetcher); err == nil {
+		t.Error("--fix --all-wallets must not use the contracts audit")
+	}
+	must(conn.Exec(ctx, `INSERT INTO native_balance_changes (chain_id, wallet, from_block, to_block, gas_spent) VALUES (43114, unhex(repeat('bb', 20)), 101, 101, 1)`))
+	must(conn.Exec(ctx, `INSERT INTO native_balance_changes (chain_id, wallet, from_block, to_block, gas_spent) SELECT 43114, unhex(repeat('bb', 20)), 1, 20, 21`))
+	must(auditBalances(ctx, conn, all, fetch))
+	var wallet string
+	must(conn.QueryRow(ctx, `SELECT lower(hex(any(wallet))) FROM balance_audit FINAL WHERE audit = ?`, all.key("audit")).Scan(&wallet))
+	if wallet != bb {
+		t.Errorf("--all-wallets found %q, want the gas payer bb..", wallet)
 	}
 }

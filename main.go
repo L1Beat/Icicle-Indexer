@@ -423,7 +423,7 @@ func main() {
 	balanceAuditCmd.Flags().Int("concurrency", 8, "Parallel RPC requests")
 	balanceAuditCmd.Flags().Int("workers", 8, "Wrong wallets narrowed down at once")
 	balanceAuditCmd.Flags().Int("debug-batch", 1, "With --fix: trace calls per HTTP request")
-	balanceAuditCmd.Flags().Bool("all-wallets", false, "Check every wallet, not only contracts that sent value (much slower)")
+	balanceAuditCmd.Flags().Bool("all-wallets", false, "Check every wallet, not only contracts that sent value (much slower, a separate audit: pass it with --fix too)")
 	balanceAuditCmd.Flags().Bool("fix", false, "Phase 2: re-trace the blocks found and rebuild the balance ranges they are in")
 	balanceAuditCmd.Flags().String("sql-dir", "sql", "Directory holding evm_incremental/native_balances.sql")
 
