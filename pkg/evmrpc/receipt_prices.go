@@ -26,7 +26,7 @@ func (f *Fetcher) FetchChargedGasPrices(blocks []uint32) (map[string]uint64, err
 		go func() {
 			defer wg.Done()
 			f.rpcLimit <- struct{}{}
-			responses, err := f.batchRpcCall(batch)
+			responses, err := f.batchRpcCallSplit(batch)
 			<-f.rpcLimit
 			var got map[string]uint64
 			if err == nil {
@@ -45,6 +45,26 @@ func (f *Fetcher) FetchChargedGasPrices(blocks []uint32) (map[string]uint64, err
 	}
 	wg.Wait()
 	return prices, errors.Join(errs...)
+}
+
+// batchRpcCallSplit halves a batch and tries again when the node refuses it with
+// "response too large": it caps the size of a whole batch response, so a run of
+// full blocks can exceed it.
+func (f *Fetcher) batchRpcCallSplit(requests []jsonRpcRequest) ([]jsonRpcResponse, error) {
+	responses, err := f.batchRpcCall(requests)
+	if err == nil || len(requests) == 1 || !strings.Contains(err.Error(), "response too large") {
+		return responses, err
+	}
+	half := len(requests) / 2
+	left, err := f.batchRpcCallSplit(requests[:half])
+	if err != nil {
+		return nil, err
+	}
+	right, err := f.batchRpcCallSplit(requests[half:])
+	if err != nil {
+		return nil, err
+	}
+	return append(left, right...), nil
 }
 
 func parseChargedGasPrices(responses []jsonRpcResponse, blocks []uint32) (map[string]uint64, error) {
