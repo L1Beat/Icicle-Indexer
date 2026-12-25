@@ -400,8 +400,34 @@ func main() {
 	atomicBackfillCmd.Flags().Int("top", 10, "--verify: wallets with the most atomic transfers")
 	atomicBackfillCmd.Flags().StringSlice("address", nil, "--verify: extra 0x addresses to check")
 
+	gasPriceBackfillCmd := &cobra.Command{
+		Use:   "gas-price-backfill",
+		Short: "Record the charged gas price for txs stored with a too high one after Helicon (resumable: compare with receipts, then --metrics)",
+		Run: func(command *cobra.Command, args []string) {
+			var opts cmd.GasPriceBackfillOptions
+			opts.ChainID, _ = command.Flags().GetUint32("chain")
+			opts.From, _ = command.Flags().GetUint32("from")
+			opts.To, _ = command.Flags().GetUint32("to")
+			opts.RPC, _ = command.Flags().GetString("rpc")
+			opts.Chunk, _ = command.Flags().GetUint32("chunk")
+			opts.Concurrency, _ = command.Flags().GetInt("concurrency")
+			opts.Metrics, _ = command.Flags().GetBool("metrics")
+			opts.SQLDir, _ = command.Flags().GetString("sql-dir")
+			cmd.RunGasPriceBackfill(ctx, opts)
+		},
+	}
+	gasPriceBackfillCmd.Flags().Uint32("chain", 43114, "EVM chain ID")
+	gasPriceBackfillCmd.Flags().Uint32("from", 0, "First block (inclusive), at or before the first Helicon block")
+	gasPriceBackfillCmd.Flags().Uint32("to", 0, "End block (exclusive), any indexed block after the ingest fix was deployed; use the same range for both phases")
+	gasPriceBackfillCmd.Flags().String("rpc", cmd.DefaultChainRPC(43114), "Node RPC (default: from config.yaml)")
+	gasPriceBackfillCmd.Flags().Uint32("chunk", 5000, "Blocks per step")
+	gasPriceBackfillCmd.Flags().Int("concurrency", 4, "Parallel RPC requests of 100 blocks each")
+	gasPriceBackfillCmd.Flags().Bool("metrics", false, "Phase 2: rebuild the fee and gas price metrics from the period holding --from")
+	gasPriceBackfillCmd.Flags().String("sql-dir", "sql", "Directory holding evm_metrics/")
+
 	root.AddCommand(
 		atomicBackfillCmd,
+		gasPriceBackfillCmd,
 		revertBackfillCmd,
 		addressBackfillCmd,
 		enrichBackfillCmd,

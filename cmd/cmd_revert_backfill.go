@@ -54,10 +54,10 @@ type RevertBackfillOptions struct {
 //
 // Phase 2 (--recompute, only after phase 1 finished) rebuilds
 // native_balance_changes for the same range with the indexer's own SQL plus an
-// anti-join on raw_trace_reverts. It walks the range in steps aligned to the
-// existing rows' block ranges, so no row crosses a step end, and, per step,
-// deletes the old rows and inserts the corrected ones, so a step is briefly
-// missing rather than double counted.
+// anti-join on raw_trace_reverts and the prices in raw_tx_gas_prices. It walks
+// the range in steps aligned to the existing rows' block ranges, so no row
+// crosses a step end, and, per step, deletes the old rows and inserts the
+// corrected ones, so a step is briefly missing rather than double counted.
 //
 // --repair-overlaps rebuilds only the spans where rows of different ranges
 // overlap, left by recomputes that ended a step inside a row.
@@ -203,9 +203,22 @@ const revertAntiJoin = `
         SELECT tx_hash, trace_address FROM raw_trace_reverts
         WHERE chain_id = @chain_id AND block_number >= @from_block AND block_number <= @to_block)`
 
+// chargedTxs replaces "FROM raw_txs" in the same INSERT so the gas cost uses the
+// prices corrected by gas-price-backfill.
+const chargedTxs = `FROM (
+        SELECT t.chain_id AS chain_id, t.block_number AS block_number, t.from AS from, t.gas_used AS gas_used,
+            if(c.charged > 0, c.charged, t.gas_price) AS gas_price
+        FROM raw_txs AS t
+        LEFT ANY JOIN (
+            SELECT hash, gas_price AS charged FROM raw_tx_gas_prices
+            WHERE chain_id = @chain_id AND block_number >= @from_block AND block_number <= @to_block
+        ) AS c ON t.hash = c.hash
+        WHERE t.chain_id = @chain_id AND t.block_number >= @from_block AND t.block_number <= @to_block
+    ) AS txs`
+
 // recomputeInsertSQL returns the indexer's native_balance_changes INSERT with
-// the anti-join added to both trace branches, so the correction cannot drift
-// from the live job's logic.
+// the anti-join added to both trace branches and the corrected gas prices, so
+// the correction cannot drift from the live job's logic.
 func recomputeInsertSQL(fileSQL string) (string, error) {
 	var lines []string
 	for _, l := range strings.Split(fileSQL, "\n") {
@@ -226,6 +239,10 @@ func recomputeInsertSQL(fileSQL string) (string, error) {
 	if n := strings.Count(stmt, "AND NOT reverted"); n != 2 {
 		return "", fmt.Errorf("expected 2 trace branches with AND NOT reverted, found %d", n)
 	}
+	if n := strings.Count(stmt, "FROM raw_txs"); n != 1 {
+		return "", fmt.Errorf("expected 1 gas branch reading raw_txs, found %d", n)
+	}
+	stmt = strings.Replace(stmt, "FROM raw_txs", chargedTxs, 1)
 	return strings.ReplaceAll(stmt, "AND NOT reverted", "AND NOT reverted"+revertAntiJoin), nil
 }
 
