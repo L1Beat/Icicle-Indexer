@@ -144,6 +144,18 @@ func computePriorityFee(gasPrice, baseFee, maxPriority uint64) uint64 {
 	return effectivePriority
 }
 
+// chargedGasPrice returns the per-gas price the sender paid. Since Helicon
+// (ACP-194) the C-Chain runs a block after accepting it, at a base fee that can
+// be lower than the header's. tx.gasPrice is derived from the header, so only
+// the receipt has the real price. Nodes that omit effectiveGasPrice fall back
+// to tx.gasPrice.
+func chargedGasPrice(txGasPrice uint64, receipt *evmrpc.Receipt) (uint64, error) {
+	if receipt.EffectiveGasPrice == "" {
+		return txGasPrice, nil
+	}
+	return hexToUint64(receipt.EffectiveGasPrice)
+}
+
 // InsertBlocks inserts block data into the blocks table
 func InsertBlocks(ctx context.Context, conn clickhouse.Conn, chainID uint32, blocks []*evmrpc.NormalizedBlock, maxBlock uint32) error {
 	if len(blocks) == 0 {
@@ -496,10 +508,15 @@ func InsertTransactions(ctx context.Context, conn clickhouse.Conn, chainID uint3
 				return fmt.Errorf("failed to parse gas limit: %w", err)
 			}
 
-			// Gas price
-			gasPrice, err := hexToUint64(tx.GasPrice)
+			// Gas price from the header's base fee, used for the priority fee, and
+			// the price actually charged, which is what gas_price stores.
+			txGasPrice, err := hexToUint64(tx.GasPrice)
 			if err != nil {
 				return fmt.Errorf("failed to parse gas price: %w", err)
+			}
+			gasPrice, err := chargedGasPrice(txGasPrice, &receipt)
+			if err != nil {
+				return fmt.Errorf("failed to parse effective gas price: %w", err)
 			}
 
 			// Gas used (from receipt)
@@ -544,7 +561,7 @@ func InsertTransactions(ctx context.Context, conn clickhouse.Conn, chainID uint3
 					maxPriorityFeePerGas = &val
 
 					// Calculate priority fee
-					priority := computePriorityFee(gasPrice, baseFeePerGas, val)
+					priority := computePriorityFee(txGasPrice, baseFeePerGas, val)
 					priorityFeePerGas = &priority
 				}
 			}

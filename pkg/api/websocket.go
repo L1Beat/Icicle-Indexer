@@ -279,7 +279,7 @@ const blockBurnSelect = `
 	LEFT JOIN (
 		SELECT block_number,
 			sum(toUInt256(gas_used) * toUInt256(gas_price)) AS total_wei,
-			sum(toUInt256(gas_used) * toUInt256(base_fee_per_gas)) AS base_wei,
+			sum(toUInt256(gas_used) * toUInt256(least(base_fee_per_gas, gas_price))) AS base_wei,
 			count() AS tx_rows
 		FROM raw_txs
 		WHERE chain_id = ? AND block_number >= ? AND block_number <= ?
