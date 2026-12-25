@@ -45,14 +45,14 @@ CREATE TABLE IF NOT EXISTS raw_txs (
     to Nullable(FixedString(20)),  -- NULL for contract creation
     value UInt256,
     gas_limit UInt32,  -- Renamed from 'gas' for clarity
-    gas_price UInt64,
+    gas_price UInt64,  -- Price charged (receipt effectiveGasPrice). Rows from before the 2026-12 fix hold tx.gasPrice, too high for some txs since Helicon (2026-09-22)
     gas_used UInt32,  -- From receipt
     success Bool,  -- From receipt status
     input String CODEC(ZSTD(3)),  -- Calldata
     type UInt8,  -- 0,1,2,3 (legacy, EIP-2930, EIP-1559, EIP-4844)
     max_fee_per_gas Nullable(UInt64),  -- Only for EIP-1559
     max_priority_fee_per_gas Nullable(UInt64),  -- Only for EIP-1559
-    priority_fee_per_gas Nullable(UInt64),  -- Computed: min(gas_price - base_fee, max_priority_fee)
+    priority_fee_per_gas Nullable(UInt64),  -- Computed: min(tx.gasPrice - base_fee, max_priority_fee)
     base_fee_per_gas UInt64,  -- Denormalized from blocks for easier queries
     contract_address Nullable(FixedString(20)),  -- From receipt if contract creation
     access_list Array(Tuple(

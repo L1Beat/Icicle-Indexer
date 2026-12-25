@@ -4547,7 +4547,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "base_fee": {
-                    "description": "sum(gas_used * base_fee_per_gas)",
+                    "description": "sum(gas_used * min(base_fee_per_gas, gas_price))",
                     "type": "string",
                     "example": "100000000"
                 },

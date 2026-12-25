@@ -130,7 +130,7 @@ definitions:
   api.BlockBurn:
     properties:
       base_fee:
-        description: sum(gas_used * base_fee_per_gas)
+        description: sum(gas_used * min(base_fee_per_gas, gas_price))
         example: "100000000"
         type: string
       priority_fee:

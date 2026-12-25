@@ -14,7 +14,7 @@ import (
 // websocket feed; omitted on the REST block endpoints.
 type BlockBurn struct {
 	Total       string `json:"total" example:"123456789"`       // sum(gas_used * gas_price)
-	BaseFee     string `json:"base_fee" example:"100000000"`    // sum(gas_used * base_fee_per_gas)
+	BaseFee     string `json:"base_fee" example:"100000000"`    // sum(gas_used * min(base_fee_per_gas, gas_price))
 	PriorityFee string `json:"priority_fee" example:"23456789"` // total - base
 }
 

@@ -139,7 +139,7 @@ var Metrics = map[string]Metric{
 		Unit:        "nAVAX", Aggregation: Sum,
 	},
 	"fees_burned_base": {
-		Description: "The base-fee part of fees paid, gas_used × base fee.",
+		Description: "The base-fee part of fees paid, gas_used × base fee, capped at the gas price paid.",
 		Unit:        "nAVAX", Aggregation: Sum,
 	},
 
