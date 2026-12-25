@@ -135,6 +135,18 @@ CREATE TABLE IF NOT EXISTS revert_block_lists (
 ) ENGINE = ReplacingMergeTree
 ORDER BY (list, block_number);
 
+-- Wallets whose native balance differs from the chain, found by balance-audit.
+-- The blocks the difference comes from are in revert_block_lists under the same
+-- name.
+CREATE TABLE IF NOT EXISTS balance_audit (
+    audit String,
+    wallet FixedString(20),
+    diff Int256,  -- Icicle minus chain, in wei
+    blocks UInt32,  -- blocks it was narrowed down to
+    computed_at DateTime64(3, 'UTC') DEFAULT now64(3)
+) ENGINE = ReplacingMergeTree(computed_at)
+ORDER BY (audit, wallet);
+
 -- C-Chain atomic transactions (ImportTx/ExportTx), decoded from
 -- raw_blocks.block_extra_data. They move AVAX between the C-Chain and the
 -- P/X-Chains outside the EVM, so they leave no trace. One row per AVAX
