@@ -348,6 +348,7 @@ func main() {
 			opts.NegativeSenders, _ = command.Flags().GetBool("negative-senders")
 			opts.AllowUntraced, _ = command.Flags().GetBool("allow-untraced")
 			opts.FetchWorkers, _ = command.Flags().GetInt("fetch-workers")
+			opts.RepairOverlaps, _ = command.Flags().GetBool("repair-overlaps")
 			cmd.RunRevertBackfill(ctx, opts)
 		},
 	}
@@ -364,6 +365,7 @@ func main() {
 	revertBackfillCmd.Flags().Bool("negative-senders", false, "Trace only blocks where a negative-balance address sent value from a nested frame, plus every block with a value-moving SELFDESTRUCT (list snapshotted on first run; --chunk counts listed blocks)")
 	revertBackfillCmd.Flags().Int("fetch-workers", 0, "With --negative-senders: block runs fetched at once (0 = 4 x --concurrency; RPC requests stay capped at --concurrency)")
 	revertBackfillCmd.Flags().Bool("allow-untraced", false, "With --recompute: run on a range whose trace phase never ran (e.g. to apply a native_balances.sql change)")
+	revertBackfillCmd.Flags().Bool("repair-overlaps", false, "Rebuild only the spans of a recomputed range where rows overlap and count blocks twice (run while no --recompute is active)")
 
 	atomicBackfillCmd := &cobra.Command{
 		Use:   "atomic-backfill",
