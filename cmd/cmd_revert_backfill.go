@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
 	"icicle/pkg/chwrapper"
@@ -43,6 +42,9 @@ type RevertBackfillOptions struct {
 	// receipt and trace calls in turn, so more runs than RPC slots keep the
 	// slots busy. The fetcher still caps RPC requests at Concurrency.
 	FetchWorkers int
+	// RepairOverlaps rebuilds only the spans where row ranges overlap instead
+	// of the whole range.
+	RepairOverlaps bool
 }
 
 // RunRevertBackfill runs one of two resumable phases.
@@ -53,8 +55,12 @@ type RevertBackfillOptions struct {
 // Phase 2 (--recompute, only after phase 1 finished) rebuilds
 // native_balance_changes for the same range with the indexer's own SQL plus an
 // anti-join on raw_trace_reverts. It walks the range in steps aligned to the
-// existing rows' block ranges and, per step, deletes the old rows and inserts
-// the corrected ones, so a step is briefly missing rather than double counted.
+// existing rows' block ranges, so no row crosses a step end, and, per step,
+// deletes the old rows and inserts the corrected ones, so a step is briefly
+// missing rather than double counted.
+//
+// --repair-overlaps rebuilds only the spans where rows of different ranges
+// overlap, left by recomputes that ended a step inside a row.
 //
 // Both phases save progress after each chunk and run alongside the live indexer,
 // which only writes blocks above To.
@@ -74,7 +80,7 @@ func RunRevertBackfill(ctx context.Context, opts RevertBackfillOptions) {
 		log.Fatalf("Failed to create tables: %v", err)
 	}
 
-	if opts.Recompute {
+	if opts.Recompute || opts.RepairOverlaps {
 		if err := recomputeNativeBalances(ctx, conn, opts); err != nil {
 			log.Fatalf("revert-backfill recompute: %v", err)
 		}
@@ -242,6 +248,10 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 		return err
 	}
 
+	if opts.RepairOverlaps {
+		return repairOverlaps(ctx, conn, opts, insertSQL)
+	}
+
 	// State: next is the first block not yet recomputed; pending (stored in the
 	// cutoff field) is the end of a step whose rows may already be deleted, or 0.
 	// Saving pending before the delete keeps a crashed step re-runnable: its end
@@ -252,42 +262,26 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 		return err
 	}
 	if !found || next < opts.From {
-		// Start at the first existing row range at or after From, so no row
-		// straddles the start.
-		var first uint32
-		var has uint8
-		if err := conn.QueryRow(ctx, `SELECT min(from_block), toUInt8(count() > 0) FROM native_balance_changes
-			WHERE chain_id = ? AND from_block >= ? AND to_block < ?`, opts.ChainID, opts.From, opts.To).Scan(&first, &has); err != nil {
+		if next, err = firstStepBlock(ctx, conn, opts.ChainID, opts.From); err != nil {
 			return err
 		}
-		if has == 0 {
-			return fmt.Errorf("no native_balance_changes rows in %d-%d", opts.From, opts.To)
-		}
-		next = first
 	}
 
 	slog.Info("revert-backfill: recomputing native_balance_changes", "chain_id", opts.ChainID, "from", next, "to", opts.To)
 	start := time.Now()
-	for {
+	for next < opts.To {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		var stepEnd uint32
-		if pending >= next && pending < opts.To {
+		if pending > 0 && pending >= next && pending < opts.To {
 			stepEnd = pending // resume an interrupted step with the same bounds
 		} else {
-			// Step end: the last existing row range that ends inside
-			// [next, next+chunk], so no row straddles the step boundary.
-			var has uint8
-			limit := next + opts.RecomputeChunk
-			if limit >= opts.To || limit < next {
-				limit = opts.To - 1
-			}
-			if err := conn.QueryRow(ctx, `SELECT max(to_block), toUInt8(count() > 0) FROM native_balance_changes
-				WHERE chain_id = ? AND from_block >= ? AND to_block <= ?`, opts.ChainID, next, limit).Scan(&stepEnd, &has); err != nil {
+			var ok bool
+			if stepEnd, ok, err = nextStepEnd(ctx, conn, opts.ChainID, next, opts.To, opts.RecomputeChunk); err != nil {
 				return err
 			}
-			if has == 0 {
+			if !ok {
 				break // nothing left inside the range
 			}
 			if err := saveBackfillState(ctx, conn, key, stepEnd, next); err != nil {
@@ -295,15 +289,8 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 			}
 		}
 		pending = 0
-		if err := conn.Exec(ctx, `DELETE FROM native_balance_changes WHERE chain_id = ? AND from_block >= ? AND to_block <= ?`,
-			opts.ChainID, next, stepEnd); err != nil {
-			return fmt.Errorf("delete %d-%d: %w", next, stepEnd, err)
-		}
-		if err := conn.Exec(ctx, insertSQL,
-			clickhouse.Named("chain_id", opts.ChainID),
-			clickhouse.Named("from_block", next),
-			clickhouse.Named("to_block", stepEnd)); err != nil {
-			return fmt.Errorf("insert %d-%d (rows deleted, re-run to retry): %w", next, stepEnd, err)
+		if err := rebuildBalanceRange(ctx, conn, insertSQL, opts.ChainID, next, stepEnd); err != nil {
+			return err
 		}
 		if err := saveBackfillState(ctx, conn, key, 0, stepEnd+1); err != nil {
 			return err
@@ -311,9 +298,6 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 		slog.Info("revert-backfill: recomputed", "blocks", fmt.Sprintf("%d-%d", next, stepEnd),
 			"progress", fmt.Sprintf("%.2f%%", 100*float64(stepEnd+1-opts.From)/float64(opts.To-opts.From)))
 		next = stepEnd + 1
-		if next >= opts.To {
-			break
-		}
 	}
 	slog.Info("revert-backfill: recompute complete", "took", time.Since(start).Round(time.Second))
 	return nil
