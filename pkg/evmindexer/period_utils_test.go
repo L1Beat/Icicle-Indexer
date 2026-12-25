@@ -169,3 +169,29 @@ func TestGetPeriodsToProcess(t *testing.T) {
 		assert.Empty(t, periods)
 	})
 }
+
+func TestRebuildBatches(t *testing.T) {
+	first := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		granularity string
+		last        time.Time
+		sizes       []int
+	}{
+		{"hour", first.Add(200 * time.Hour), []int{168, 33}},
+		{"day", first.AddDate(0, 0, 14), []int{7, 7, 1}},
+		{"month", first.AddDate(0, 2, 0), []int{1, 1, 1}},
+		{"day", first, []int{1}},
+	} {
+		next := first
+		var sizes []int
+		for _, b := range rebuildBatches(first, c.last, c.granularity) {
+			sizes = append(sizes, len(b))
+			for _, p := range b {
+				assert.Equal(t, next, p, c.granularity)
+				next = nextPeriod(p, c.granularity)
+			}
+		}
+		assert.Equal(t, c.sizes, sizes, c.granularity)
+		assert.True(t, next.After(c.last))
+	}
+}

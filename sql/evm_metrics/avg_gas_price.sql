@@ -8,9 +8,21 @@ SELECT
     '{granularity}' as granularity,
     toStartOf{granularityCamelCase}(block_time) as period,
     CAST(avg(gas_price) AS UInt64) as value
-FROM raw_txs
-WHERE chain_id = @chain_id
-  AND block_time >= @first_period
-  AND block_time < @last_period
+FROM (
+    -- raw_tx_gas_prices overrides prices stored too high after Helicon
+    SELECT t.block_time AS block_time, t.gas_used AS gas_used, t.base_fee_per_gas AS base_fee_per_gas,
+        if(c.charged > 0, c.charged, t.gas_price) AS gas_price
+    FROM raw_txs AS t
+    LEFT ANY JOIN (
+        SELECT hash, gas_price AS charged
+        FROM raw_tx_gas_prices
+        WHERE chain_id = @chain_id
+          AND block_time >= @first_period
+          AND block_time < @last_period
+    ) AS c ON t.hash = c.hash
+    WHERE t.chain_id = @chain_id
+      AND t.block_time >= @first_period
+      AND t.block_time < @last_period
+) AS txs
 GROUP BY period
 ORDER BY period;

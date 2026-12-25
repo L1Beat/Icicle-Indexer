@@ -113,6 +113,20 @@ CREATE TABLE IF NOT EXISTS raw_trace_reverts (
 ) ENGINE = ReplacingMergeTree
 ORDER BY (chain_id, block_number, tx_hash, trace_address);
 
+-- Charged gas prices for rows whose raw_txs.gas_price is wrong: indexed between
+-- Helicon (2026-09-22) and the switch to the receipt's effectiveGasPrice. Filled
+-- by gas-price-backfill, read by the fee metrics and the balance recompute.
+-- raw_txs is not updated in place because that rewrites its hash projection.
+CREATE TABLE IF NOT EXISTS raw_tx_gas_prices (
+    chain_id UInt32,
+    block_number UInt32,
+    hash FixedString(32),
+    block_time DateTime64(3, 'UTC'),
+    gas_price UInt64,  -- receipt effectiveGasPrice
+    stored_gas_price UInt64  -- what raw_txs holds
+) ENGINE = ReplacingMergeTree
+ORDER BY (chain_id, block_number, hash);
+
 -- Block lists for revert-backfill --negative-senders, snapshotted once per run
 -- (list = its state key) so a resumed run traces the same blocks.
 CREATE TABLE IF NOT EXISTS revert_block_lists (

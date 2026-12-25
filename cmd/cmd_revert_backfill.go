@@ -54,10 +54,10 @@ type RevertBackfillOptions struct {
 //
 // Phase 2 (--recompute, only after phase 1 finished) rebuilds
 // native_balance_changes for the same range with the indexer's own SQL plus an
-// anti-join on raw_trace_reverts. It walks the range in steps aligned to the
-// existing rows' block ranges, so no row crosses a step end, and, per step,
-// deletes the old rows and inserts the corrected ones, so a step is briefly
-// missing rather than double counted.
+// anti-join on raw_trace_reverts and the prices in raw_tx_gas_prices. It walks
+// the range in steps aligned to the existing rows' block ranges, so no row
+// crosses a step end, and, per step, deletes the old rows and inserts the
+// corrected ones, so a step is briefly missing rather than double counted.
 //
 // --repair-overlaps rebuilds only the spans where rows of different ranges
 // overlap, left by recomputes that ended a step inside a row.
@@ -196,6 +196,14 @@ func insertReverts(ctx context.Context, conn driver.Conn, chainID uint32, frames
 	return chwrapper.RetryableBatchSend(batch)
 }
 
+// countPriceFixes returns how many gas price corrections cover [From, To).
+func countPriceFixes(ctx context.Context, conn driver.Conn, opts RevertBackfillOptions) (uint32, error) {
+	var n uint32
+	err := conn.QueryRow(ctx, `SELECT toUInt32(uniqExact(hash)) FROM raw_tx_gas_prices
+		WHERE chain_id = ? AND block_number >= ? AND block_number < ?`, opts.ChainID, opts.From, opts.To).Scan(&n)
+	return n, err
+}
+
 // revertAntiJoin is appended after every "AND NOT reverted" in the indexer's
 // native_balances INSERT so recorded reverted frames are left out as well.
 const revertAntiJoin = `
@@ -203,9 +211,22 @@ const revertAntiJoin = `
         SELECT tx_hash, trace_address FROM raw_trace_reverts
         WHERE chain_id = @chain_id AND block_number >= @from_block AND block_number <= @to_block)`
 
+// chargedTxs replaces "FROM raw_txs" in the same INSERT so the gas cost uses the
+// prices corrected by gas-price-backfill.
+const chargedTxs = `FROM (
+        SELECT t.chain_id AS chain_id, t.block_number AS block_number, t.from AS from, t.gas_used AS gas_used,
+            if(c.charged > 0, c.charged, t.gas_price) AS gas_price
+        FROM raw_txs AS t
+        LEFT ANY JOIN (
+            SELECT hash, gas_price AS charged FROM raw_tx_gas_prices
+            WHERE chain_id = @chain_id AND block_number >= @from_block AND block_number <= @to_block
+        ) AS c ON t.hash = c.hash
+        WHERE t.chain_id = @chain_id AND t.block_number >= @from_block AND t.block_number <= @to_block
+    ) AS txs`
+
 // recomputeInsertSQL returns the indexer's native_balance_changes INSERT with
-// the anti-join added to both trace branches, so the correction cannot drift
-// from the live job's logic.
+// the anti-join added to both trace branches and the corrected gas prices, so
+// the correction cannot drift from the live job's logic.
 func recomputeInsertSQL(fileSQL string) (string, error) {
 	var lines []string
 	for _, l := range strings.Split(fileSQL, "\n") {
@@ -226,6 +247,10 @@ func recomputeInsertSQL(fileSQL string) (string, error) {
 	if n := strings.Count(stmt, "AND NOT reverted"); n != 2 {
 		return "", fmt.Errorf("expected 2 trace branches with AND NOT reverted, found %d", n)
 	}
+	if n := strings.Count(stmt, "FROM raw_txs"); n != 1 {
+		return "", fmt.Errorf("expected 1 gas branch reading raw_txs, found %d", n)
+	}
+	stmt = strings.Replace(stmt, "FROM raw_txs", chargedTxs, 1)
 	return strings.ReplaceAll(stmt, "AND NOT reverted", "AND NOT reverted"+revertAntiJoin), nil
 }
 
@@ -264,10 +289,48 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 	// Between steps the state holds pending 0 and next >= 1, so pending >= next
 	// means a step was interrupted, including one that ends at block 0.
 	resume := found && next >= opts.From && pending >= next && pending < opts.To
-	if !found || next < opts.From {
+	// Progress made with other gas price corrections does not count: those blocks
+	// still hold the old gas cost.
+	pricesKey := revertStateKey("recompute-prices", opts)
+	prices, err := countPriceFixes(ctx, conn, opts)
+	if err != nil {
+		return err
+	}
+	_, usedPrices, _, err := loadBackfillState(ctx, conn, pricesKey)
+	if err != nil {
+		return err
+	}
+	restart := found && usedPrices != prices
+	if restart && resume {
+		// Its rows may be gone already, so finish it before starting over.
+		stepEnd, err := resumedStepEnd(ctx, conn, opts.ChainID, next, pending)
+		if err != nil {
+			return err
+		}
+		if stepEnd >= opts.To {
+			return fmt.Errorf("interrupted step %d-%d overlaps rows up to %d, past --to %d", next, pending, stepEnd, opts.To)
+		}
+		if err := saveBackfillState(ctx, conn, key, stepEnd, next); err != nil {
+			return err
+		}
+		if err := rebuildBalanceRange(ctx, conn, insertSQL, opts.ChainID, next, stepEnd); err != nil {
+			return err
+		}
+		resume = false
+	}
+	if !found || next < opts.From || restart {
 		if next, err = firstStepBlock(ctx, conn, opts.ChainID, opts.From); err != nil {
 			return err
 		}
+	}
+	if restart {
+		slog.Info("revert-backfill: gas price corrections changed, starting over", "corrections", prices, "before", usedPrices)
+		if err := saveBackfillState(ctx, conn, key, 0, next); err != nil {
+			return err
+		}
+	}
+	if err := saveBackfillState(ctx, conn, pricesKey, 0, prices); err != nil {
+		return err
 	}
 
 	slog.Info("revert-backfill: recomputing native_balance_changes", "chain_id", opts.ChainID, "from", next, "to", opts.To)
