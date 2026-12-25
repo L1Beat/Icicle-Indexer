@@ -365,10 +365,15 @@ func locateBlocks(ctx context.Context, conn driver.Conn, chainID, last uint32, w
 		}
 		if sum.Cmp(r.Net) != 0 {
 			// The blocks do not add up to the row, so halving could name the wrong
-			// one. Re-tracing them all is slower but misses nothing.
+			// one. The row may predate a recorded rollback, which perBlock leaves
+			// out, so list every block where the wallet moved value.
+			all, err := loadDeltas(ctx, conn, valueBlocksSQL, chainID, r.From, r.To, address[2:], address[2:])
+			if err != nil {
+				return nil, err
+			}
 			slog.Warn("balance-audit: traces do not add up to the balance row, listing all its blocks", "wallet", address,
-				"blocks", fmt.Sprintf("%d-%d", r.From, r.To), "listed", len(perBlock))
-			for _, d := range perBlock {
+				"blocks", fmt.Sprintf("%d-%d", r.From, r.To), "listed", len(all))
+			for _, d := range all {
 				blocks = append(blocks, d.To)
 			}
 			continue
@@ -409,6 +414,13 @@ const blockDeltasSQL = `SELECT block_number, block_number, sum(net) FROM (
 	FROM (SELECT * FROM raw_atomic_transfers FINAL
 		WHERE chain_id = ? AND address = unhex(?) AND block_number >= ? AND block_number <= ?)
 ) GROUP BY block_number ORDER BY block_number SETTINGS max_execution_time = 600`
+
+// valueBlocksSQL lists the blocks with a value-moving frame of one wallet,
+// rolled back or not, straight from raw_traces.
+const valueBlocksSQL = `SELECT DISTINCT block_number, block_number, toInt256(0) FROM raw_traces
+	WHERE chain_id = ? AND block_number >= ? AND block_number <= ? AND (from = unhex(?) OR to = unhex(?))
+		AND value > 0 AND tx_success AND call_type IN ('CALL', 'CREATE', 'CREATE2', 'SELFDESTRUCT')
+	ORDER BY block_number SETTINGS max_execution_time = 600`
 
 func loadDeltas(ctx context.Context, conn driver.Conn, query string, args ...any) ([]delta, error) {
 	rows, err := conn.Query(ctx, query, args...)

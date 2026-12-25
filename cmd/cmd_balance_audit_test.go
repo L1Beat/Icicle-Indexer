@@ -87,7 +87,8 @@ func TestBalanceAuditAgainstClickHouse(t *testing.T) {
 	// In every block 1..100, bb.. sends 10 wei to the contract cc.., which sends
 	// 3 on to dd... In blocks 33 and 71 cc.. sends 5 more to dd.., rolled back.
 	// cc.. imports 1 nAVAX at block 45, kept in its own one-block row.
-	bb, cc, dd := strings.Repeat("bb", 20), strings.Repeat("cc", 20), strings.Repeat("dd", 20)
+	bb, cc, dd, ee := strings.Repeat("bb", 20), strings.Repeat("cc", 20), strings.Repeat("dd", 20), strings.Repeat("ee", 20)
+	wallets := []string{bb, cc, dd}
 	insert := func(from, to string, value int, path, where string) {
 		t.Helper()
 		must(conn.Exec(ctx, fmt.Sprintf(`INSERT INTO raw_traces (chain_id, block_number, tx_hash, trace_address, from, to, value, tx_success, call_type)
@@ -124,6 +125,11 @@ func TestBalanceAuditAgainstClickHouse(t *testing.T) {
 			return v
 		case dd:
 			return 3 * n
+		case ee:
+			if n >= 5 {
+				return 1_000_000_000
+			}
+			return 0
 		}
 		return -11 * n
 	}
@@ -193,7 +199,7 @@ func TestBalanceAuditAgainstClickHouse(t *testing.T) {
 	}
 	checkBalance := func(step string) {
 		t.Helper()
-		for _, w := range []string{bb, cc, dd} {
+		for _, w := range wallets {
 			var v big.Int
 			must(conn.QueryRow(ctx, fmt.Sprintf(`SELECT balance FROM native_balances WHERE wallet = unhex('%s')`, w)).Scan(&v))
 			if want := truth("0x"+w, 100); v.Int64() != want {
@@ -228,6 +234,28 @@ func TestBalanceAuditAgainstClickHouse(t *testing.T) {
 	must(auditBalances(ctx, conn, opts, fetch))
 	if n, blocks := listed(); n != 0 || len(blocks) != 0 {
 		t.Errorf("second audit found %d wallets, blocks %v", n, blocks)
+	}
+
+	// ee.. imported 1 nAVAX at block 5. Its only transfer, in block 52, was
+	// rolled back. That is recorded, but the row still counts it, as after a
+	// trace whose rebuild never ran.
+	must(fixAuditedBalances(ctx, conn, opts, fetcher)) // nothing to fix, clears the finished audit
+	insert(ee, dd, 5, "[3,0]", "number + 1 = 52")
+	must(conn.Exec(ctx, `INSERT INTO raw_trace_reverts (chain_id, block_number, tx_hash, trace_address)
+		SELECT 43114, 52, unhex(leftPad(hex(52), 64, '0')), [3,0]`))
+	must(conn.Exec(ctx, `INSERT INTO raw_atomic_transfers (chain_id, block_number, address, amount, kind) VALUES (43114, 5, unhex(repeat('ee', 20)), 1, 'import')`))
+	must(conn.Exec(ctx, `INSERT INTO native_balance_changes (chain_id, wallet, from_block, to_block, atomic_in) VALUES (43114, unhex(repeat('ee', 20)), 5, 5, 1000000000)`))
+	must(conn.Exec(ctx, `INSERT INTO native_balance_changes (chain_id, wallet, from_block, to_block, withdrawals) VALUES (43114, unhex(repeat('ee', 20)), 41, 60, 5)`))
+	must(auditBalances(ctx, conn, opts, fetch))
+	if n, blocks := listed(); n != 1 || !reflect.DeepEqual(blocks, []uint32{52}) {
+		t.Errorf("stale row: found %d wallets, blocks %v, want 1 and [52]", n, blocks)
+	}
+	must(fixAuditedBalances(ctx, conn, opts, fetcher))
+	wallets = append(wallets, ee)
+	checkBalance("stale row after --fix")
+	must(auditBalances(ctx, conn, opts, fetch))
+	if n, blocks := listed(); n != 0 || len(blocks) != 0 {
+		t.Errorf("audit after the stale row found %d wallets, blocks %v", n, blocks)
 	}
 
 	// --all-wallets is an audit of its own, not the finished one.
