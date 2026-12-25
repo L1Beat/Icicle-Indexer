@@ -273,9 +273,27 @@ func recomputeNativeBalances(ctx context.Context, conn driver.Conn, opts RevertB
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// Rows left by an older version may cross the step start: take them in.
+		stepFrom, err := stepStart(ctx, conn, opts.ChainID, next)
+		if err != nil {
+			return err
+		}
+		if stepFrom < opts.From {
+			return fmt.Errorf("rows from %d cross step start %d and reach below --from %d", stepFrom, next, opts.From)
+		}
+		next = stepFrom
 		var stepEnd uint32
 		if pending > 0 && pending >= next && pending < opts.To {
-			stepEnd = pending // resume an interrupted step with the same bounds
+			// Resume an interrupted step, widened if its saved end cuts a row.
+			if stepEnd, err = resumedStepEnd(ctx, conn, opts.ChainID, next, pending); err != nil {
+				return err
+			}
+			if stepEnd >= opts.To {
+				return fmt.Errorf("interrupted step %d-%d overlaps rows up to %d, past --to %d", next, pending, stepEnd, opts.To)
+			}
+			if err := saveBackfillState(ctx, conn, key, stepEnd, next); err != nil {
+				return err
+			}
 		} else {
 			var ok bool
 			if stepEnd, ok, err = nextStepEnd(ctx, conn, opts.ChainID, next, opts.To, opts.RecomputeChunk); err != nil {

@@ -174,6 +174,54 @@ func TestRecomputeAgainstClickHouse(t *testing.T) {
 	}
 	check("repair")
 
+	// A one-block step inside a surviving row is damage too, unlike the
+	// atomic-only row at the same block.
+	oldLayout()
+	build(21, 21)
+	if got := balance(a); got != 201 {
+		t.Fatalf("one-block step: aa.. = %d, want 201", got)
+	}
+	if err := recomputeNativeBalances(ctx, conn, repair); err != nil {
+		t.Fatal(err)
+	}
+	check("repair of a one-block step")
+
+	// The atomic-only row on its own is left alone.
+	oldLayout()
+	if err := recomputeNativeBalances(ctx, conn, repair); err != nil {
+		t.Fatal(err)
+	}
+	check("repair of an undamaged layout")
+	if r, err := loadBlockRanges(ctx, conn, 43114, 21, 21, false); err != nil || len(r) != 2 {
+		t.Errorf("repair touched an undamaged layout: %v, %v", r, err)
+	}
+
+	// A step the old version interrupted at 1-21, whose end cuts row 21-40.
+	oldLayout()
+	exec(conn, `DELETE FROM native_balance_changes WHERE to_block <= 21`)
+	resumed := RevertBackfillOptions{ChainID: 43114, From: 0, To: 201, Recompute: true, RecomputeChunk: 20,
+		AllowUntraced: true, SQLDir: "../sql"}
+	if err := saveBackfillState(ctx, conn, revertStateKey("recompute", resumed), 21, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := recomputeNativeBalances(ctx, conn, resumed); err != nil {
+		t.Fatal(err)
+	}
+	check("resumed old step")
+
+	// An old run that finished step 1-21 and stopped: row 21-40 crosses the
+	// start of the next step.
+	oldLayout()
+	exec(conn, `DELETE FROM native_balance_changes WHERE to_block <= 21`)
+	build(1, 21)
+	if err := saveBackfillState(ctx, conn, revertStateKey("recompute", resumed), 0, 22); err != nil {
+		t.Fatal(err)
+	}
+	if err := recomputeNativeBalances(ctx, conn, resumed); err != nil {
+		t.Fatal(err)
+	}
+	check("continued old run")
+
 	// A repair stopped between its delete and its insert finishes on re-run.
 	key := revertStateKey("repair", repair)
 	if err := saveBackfillState(ctx, conn, key, 40, 1); err != nil {

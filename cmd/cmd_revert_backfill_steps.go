@@ -20,12 +20,12 @@ type blockRange struct{ From, To uint32 }
 // leave that row in place while both neighbouring steps count its blocks again.
 //
 // ok is false when no such block exists. A range that crosses the start of the
-// step is an error: its blocks are already counted twice.
+// step is an error; stepStart moves the start so there is none.
 func pickStepEnd(ranges []blockRange, next, limit uint32) (end uint32, ok bool, err error) {
 	var reach uint32
 	for i, r := range ranges {
 		if r.From < next {
-			return 0, false, fmt.Errorf("row range %d-%d crosses the step start %d, run --repair-overlaps first", r.From, r.To, next)
+			return 0, false, fmt.Errorf("row range %d-%d crosses the step start %d", r.From, r.To, next)
 		}
 		reach = max(reach, r.To)
 		if reach > limit {
@@ -57,12 +57,14 @@ func overlapClusters(ranges []blockRange) []blockRange {
 }
 
 // loadBlockRanges returns the distinct row ranges that overlap [from, to],
-// sorted. multiOnly leaves out one-block rows.
-func loadBlockRanges(ctx context.Context, conn driver.Conn, chainID, from, to uint32, multiOnly bool) ([]blockRange, error) {
+// sorted. skipAtomicOnly leaves out one-block rows without trace or gas
+// amounts: atomic-backfill adds those inside wider ranges for wallets that have
+// no other row there, so they double count nothing.
+func loadBlockRanges(ctx context.Context, conn driver.Conn, chainID, from, to uint32, skipAtomicOnly bool) ([]blockRange, error) {
 	q := `SELECT DISTINCT from_block, to_block FROM native_balance_changes
 		WHERE chain_id = ? AND to_block >= ? AND from_block <= ?`
-	if multiOnly {
-		q += ` AND to_block > from_block`
+	if skipAtomicOnly {
+		q += ` AND (to_block > from_block OR deposits > 0 OR withdrawals > 0 OR gas_spent > 0)`
 	}
 	rows, err := conn.Query(ctx, q+` ORDER BY from_block, to_block`, chainID, from, to)
 	if err != nil {
@@ -97,6 +99,23 @@ func firstStepBlock(ctx context.Context, conn driver.Conn, chainID, from uint32)
 	}
 }
 
+// stepStart moves next back until no row range crosses it, so a step that
+// follows a badly cut one also replaces the row it was cut from.
+func stepStart(ctx context.Context, conn driver.Conn, chainID, next uint32) (uint32, error) {
+	for {
+		var from uint32
+		var has uint8
+		if err := conn.QueryRow(ctx, `SELECT min(from_block), toUInt8(count() > 0) FROM native_balance_changes
+			WHERE chain_id = ? AND from_block < ? AND to_block >= ?`, chainID, next, next).Scan(&from, &has); err != nil {
+			return 0, err
+		}
+		if has == 0 {
+			return next, nil
+		}
+		next = from
+	}
+}
+
 // nextStepEnd picks the end of the step starting at next, about chunk blocks
 // long. It widens the step when the whole window is one uncuttable span or
 // holds no rows. ok is false when nothing is left to recompute below to.
@@ -120,6 +139,26 @@ func nextStepEnd(ctx context.Context, conn driver.Conn, chainID, next, to, chunk
 	}
 }
 
+// resumedStepEnd returns the end for an interrupted step saved as [next, end].
+// Versions that picked ends inside a row may have saved it, so the end moves out
+// until no remaining row crosses it.
+func resumedStepEnd(ctx context.Context, conn driver.Conn, chainID, next, end uint32) (uint32, error) {
+	for {
+		ranges, err := loadBlockRanges(ctx, conn, chainID, next, end, false)
+		if err != nil {
+			return 0, err
+		}
+		reach := end
+		for _, r := range ranges {
+			reach = max(reach, r.To)
+		}
+		if reach == end {
+			return end, nil
+		}
+		end = reach
+	}
+}
+
 // rebuildBalanceRange replaces every row inside [from, to] with rows computed
 // from raw data. No row may cross either end.
 func rebuildBalanceRange(ctx context.Context, conn driver.Conn, insertSQL string, chainID, from, to uint32) error {
@@ -136,10 +175,9 @@ func rebuildBalanceRange(ctx context.Context, conn driver.Conn, insertSQL string
 	return nil
 }
 
-// repairOverlaps rebuilds only the spans of [From, To) where multi-block row
-// ranges overlap, which an earlier recompute left behind and which count their
-// blocks twice. One-block rows inside a wider range are normal (see
-// atomic-backfill) and do not mark a span on their own.
+// repairOverlaps rebuilds only the spans of [From, To) where row ranges
+// overlap, which an earlier recompute left behind and which count their blocks
+// twice. The one-block rows atomic-backfill adds do not mark a span.
 //
 // The span being rebuilt is saved before its rows are deleted, because a
 // stopped run could not find it again. Run it while no recompute is active.
