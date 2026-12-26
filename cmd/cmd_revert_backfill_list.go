@@ -153,6 +153,24 @@ func fetchRuns(fetcher *evmrpc.Fetcher, runs [][2]uint32, workers int) ([]*evmrp
 // whole [From, To) traced when done, so --recompute accepts the range.
 func traceListedReverts(ctx context.Context, conn driver.Conn, opts RevertBackfillOptions) error {
 	key := revertStateKey("trace", opts)
+	if _, next, _, err := loadBackfillState(ctx, conn, key); err != nil {
+		return err
+	} else if next >= opts.To {
+		slog.Info("revert-backfill: trace phase already complete", "from", opts.From, "to", opts.To)
+		return nil
+	}
+	list, _, err := snapshotBlockList(ctx, conn, opts)
+	if err != nil {
+		return err
+	}
+	fetcher := newRevertFetcher(ctx, opts)
+	defer fetcher.Close()
+	return traceBlockList(ctx, conn, opts, key, list, fetcher)
+}
+
+// traceBlockList re-traces the blocks of a revert_block_lists list inside
+// [From, To), keeping its progress under key.
+func traceBlockList(ctx context.Context, conn driver.Conn, opts RevertBackfillOptions, key, list string, fetcher *evmrpc.Fetcher) error {
 	_, next, found, err := loadBackfillState(ctx, conn, key)
 	if err != nil {
 		return err
@@ -164,21 +182,14 @@ func traceListedReverts(ctx context.Context, conn driver.Conn, opts RevertBackfi
 		slog.Info("revert-backfill: trace phase already complete", "from", opts.From, "to", opts.To)
 		return nil
 	}
-	list, listed, err := snapshotBlockList(ctx, conn, opts)
-	if err != nil {
-		return err
-	}
 	var remaining uint64
 	if err := conn.QueryRow(ctx, `SELECT uniqExact(block_number) FROM revert_block_lists WHERE list = ? AND block_number >= ?`,
 		list, next).Scan(&remaining); err != nil {
 		return err
 	}
 
-	fetcher := newRevertFetcher(ctx, opts)
-	defer fetcher.Close()
-
 	slog.Info("revert-backfill: tracing listed blocks", "chain_id", opts.ChainID, "from", next, "to", opts.To,
-		"listed", listed, "remaining", remaining)
+		"remaining", remaining)
 	start := time.Now()
 	var traced uint64
 	var total int

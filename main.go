@@ -400,6 +400,33 @@ func main() {
 	atomicBackfillCmd.Flags().Int("top", 10, "--verify: wallets with the most atomic transfers")
 	atomicBackfillCmd.Flags().StringSlice("address", nil, "--verify: extra 0x addresses to check")
 
+	balanceAuditCmd := &cobra.Command{
+		Use:   "balance-audit",
+		Short: "Compare native balances with an archive node and find the blocks behind each difference (resumable: audit, then --fix, then audit again)",
+		Run: func(command *cobra.Command, args []string) {
+			var opts cmd.BalanceAuditOptions
+			opts.ChainID, _ = command.Flags().GetUint32("chain")
+			opts.To, _ = command.Flags().GetUint32("to")
+			opts.RPC, _ = command.Flags().GetString("rpc")
+			opts.Concurrency, _ = command.Flags().GetInt("concurrency")
+			opts.Workers, _ = command.Flags().GetInt("workers")
+			opts.DebugBatch, _ = command.Flags().GetInt("debug-batch")
+			opts.AllWallets, _ = command.Flags().GetBool("all-wallets")
+			opts.Fix, _ = command.Flags().GetBool("fix")
+			opts.SQLDir, _ = command.Flags().GetString("sql-dir")
+			cmd.RunBalanceAudit(ctx, opts)
+		},
+	}
+	balanceAuditCmd.Flags().Uint32("chain", 43114, "EVM chain ID")
+	balanceAuditCmd.Flags().Uint32("to", 0, "Check balances just below this block, at most the native_balances watermark + 1; use the same value for every phase")
+	balanceAuditCmd.Flags().String("rpc", cmd.DefaultChainRPC(43114), "Archive node RPC with debug_trace* (default: from config.yaml)")
+	balanceAuditCmd.Flags().Int("concurrency", 8, "Parallel RPC requests")
+	balanceAuditCmd.Flags().Int("workers", 8, "Wrong wallets narrowed down at once")
+	balanceAuditCmd.Flags().Int("debug-batch", 1, "With --fix: trace calls per HTTP request")
+	balanceAuditCmd.Flags().Bool("all-wallets", false, "Check every wallet, not only contracts that sent value (much slower, a separate audit: pass it with --fix too)")
+	balanceAuditCmd.Flags().Bool("fix", false, "Phase 2: re-trace the blocks found and rebuild the balance ranges they are in")
+	balanceAuditCmd.Flags().String("sql-dir", "sql", "Directory holding evm_incremental/native_balances.sql")
+
 	gasPriceBackfillCmd := &cobra.Command{
 		Use:   "gas-price-backfill",
 		Short: "Record the charged gas price for txs stored with a too high one after Helicon (resumable: compare with receipts, then --metrics)",
@@ -427,6 +454,7 @@ func main() {
 
 	root.AddCommand(
 		atomicBackfillCmd,
+		balanceAuditCmd,
 		gasPriceBackfillCmd,
 		revertBackfillCmd,
 		addressBackfillCmd,
