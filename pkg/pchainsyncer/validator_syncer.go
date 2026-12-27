@@ -373,7 +373,16 @@ func (vs *ValidatorSyncer) syncSubnetValidators(ctx context.Context, subnetID id
 	}
 
 	if len(response.Validators) == 0 {
+		// An explicit empty list means every validator has left, so the rows
+		// still active have ended. A missing list says nothing, and the Primary
+		// Network is never empty.
+		if response.Validators == nil || subnetID.String() == primaryNetworkSubnetID {
+			return 0, fmt.Errorf("no validator list for subnet %s", subnetID)
+		}
 		slog.Info("No validators found for subnet", "subnet_id", subnetID)
+		if err := MarkInactiveValidators(ctx, vs.conn, vs.config.PChainID, subnetID.String(), nil); err != nil {
+			return 0, fmt.Errorf("failed to mark inactive validators: %w", err)
+		}
 		return 0, nil
 	}
 
@@ -389,12 +398,13 @@ func (vs *ValidatorSyncer) syncSubnetValidators(ctx context.Context, subnetID id
 		states = append(states, state)
 		activeValidationIDs = append(activeValidationIDs, state.ValidationID.String())
 	}
+	if len(states) == 0 {
+		return 0, fmt.Errorf("could not parse any of %d validators", len(response.Validators))
+	}
 
 	// Insert into database
-	if len(states) > 0 {
-		if err := InsertValidatorStates(ctx, vs.conn, vs.config.PChainID, states); err != nil {
-			return 0, fmt.Errorf("failed to insert validator states: %w", err)
-		}
+	if err := InsertValidatorStates(ctx, vs.conn, vs.config.PChainID, states); err != nil {
+		return 0, fmt.Errorf("failed to insert validator states: %w", err)
 	}
 
 	// Mark validators that are no longer in the RPC response as inactive

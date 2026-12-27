@@ -270,12 +270,10 @@ func InsertValidatorStates(ctx context.Context, conn clickhouse.Conn, pchainID u
 
 // MarkInactiveValidators marks validators as inactive if they are no longer in the current RPC response.
 // This handles validators whose staking period has ended and are no longer returned by getCurrentValidators.
+// No activeValidationIDs means the subnet has no validators left, so all are marked.
 func MarkInactiveValidators(ctx context.Context, conn clickhouse.Conn, pchainID uint32, subnetID string, activeValidationIDs []string) error {
 	ctx, cancel := chwrapper.ReadContext(ctx)
 	defer cancel()
-	if len(activeValidationIDs) == 0 {
-		return nil
-	}
 
 	// First, get all validators currently marked as active in the database for this subnet
 	query := `
