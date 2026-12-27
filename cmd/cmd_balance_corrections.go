@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	// nativeAssetCall was a C-Chain precompile that called another contract. The
-	// node's tracer leaves out everything that ran inside it. It was switched off
-	// for good on 2022-09-07, just below nativeAssetCallEnd.
+	// nativeAssetCall was a C-Chain precompile that called another contract.
+	// raw_traces has nothing of what ran inside it. It was switched off for good
+	// on 2022-09-07, just below nativeAssetCallEnd.
 	nativeAssetCall    = "0x0100000000000000000000000000000000000002"
 	nativeAssetCallEnd = 19_700_000
 
@@ -88,6 +88,7 @@ func correctUntraced(ctx context.Context, conn driver.Conn, opts BalanceAuditOpt
 type touched struct {
 	addresses map[string]bool // 0x-prefixed, lower case
 	burned    map[string]bool // those that self-destructed to themselves
+	hidden    bool            // the node's trace leaves out what a nativeAssetCall ran
 }
 
 func correctBlocks(ctx context.Context, conn driver.Conn, opts BalanceAuditOptions, blocks []uint32, fetcher *evmrpc.Fetcher) (int, error) {
@@ -106,6 +107,9 @@ func correctBlocks(ctx context.Context, conn driver.Conn, opts BalanceAuditOptio
 		reverts = append(reverts, f...)
 		if perBlock[i], err = touchedAddresses(b); err != nil {
 			return 0, fmt.Errorf("block %d: %w", blocks[i], err)
+		}
+		if perBlock[i].hidden {
+			slog.Warn("balance-audit: the trace leaves out what a nativeAssetCall ran, an address may be missing", "block", blocks[i])
 		}
 		maps.Copy(all, perBlock[i].addresses)
 	}
@@ -207,22 +211,26 @@ func correctBlocks(ctx context.Context, conn driver.Conn, opts BalanceAuditOptio
 }
 
 // touchedAddresses returns the addresses whose balance may have changed in the
-// block without a trace. For a nativeAssetCall they can only be read off the
-// transaction: its sender, the call's input, and the logs.
+// block without a stored trace. For a nativeAssetCall those are all addresses in
+// the fresh trace, which unlike raw_traces shows what ran inside the call. In
+// case a node leaves that out, the call's input and the logs are read as well.
 func touchedAddresses(nb *evmrpc.NormalizedBlock) (touched, error) {
-	out := touched{map[string]bool{}, map[string]bool{}}
+	out := touched{addresses: map[string]bool{}, burned: map[string]bool{}}
 	for i, tx := range nb.Block.Transactions {
 		if i >= len(nb.Traces) || nb.Traces[i].Result == nil {
 			return out, fmt.Errorf("tx %s has no trace", tx.Hash)
 		}
 		var inputs []string
+		frames := map[string]bool{}
 		var walk func(f *evmrpc.CallTrace, reverted bool)
 		walk = func(f *evmrpc.CallTrace, reverted bool) {
 			reverted = reverted || f.Error != ""
 			from, to := strings.ToLower(f.From), strings.ToLower(f.To)
+			frames[from], frames[to] = true, true
 			if to == nativeAssetCall {
 				inputs = append(inputs, f.Input)
-				out.addresses[from] = true
+				// A call that succeeded always ran at least the call it makes.
+				out.hidden = out.hidden || f.Error == "" && len(f.Calls) == 0
 			}
 			if v := strings.TrimLeft(strings.TrimPrefix(f.Value, "0x"), "0"); !reverted && v != "" && from == to && strings.EqualFold(f.Type, "SELFDESTRUCT") {
 				out.addresses[from], out.burned[from] = true, true
@@ -235,6 +243,8 @@ func touchedAddresses(nb *evmrpc.NormalizedBlock) (touched, error) {
 		if len(inputs) == 0 {
 			continue
 		}
+		delete(frames, "") // a failed CREATE has no address
+		maps.Copy(out.addresses, frames)
 		out.addresses[strings.ToLower(tx.From)] = true
 		for _, in := range inputs {
 			// address (20 bytes), asset id (32), asset amount (32), then the call's

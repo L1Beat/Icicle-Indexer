@@ -27,7 +27,16 @@ func TestTouchedAddresses(t *testing.T) {
 		Traces: []evmrpc.TraceResultOptional{
 			{Result: &evmrpc.CallTrace{Type: "CALL", From: "0x" + a("aa"), To: "0x" + a("ab"), Calls: []evmrpc.CallTrace{{
 				Type: "CALL", From: "0x" + a("ab"), To: nativeAssetCall,
-				Input: "0x" + a("CC") + word("1") + word("2") + "fdb5a03e" + word(a("dd")) + word("ffff") + word("")}}}},
+				Input: "0x" + a("CC") + word("1") + word("2") + "fdb5a03e" + word(a("dd")) + word("ffff") + word(""),
+				// Named nowhere but in the fresh trace: a stored recipient, a new
+				// contract and a self-destruct's beneficiary, one rolled back.
+				Calls: []evmrpc.CallTrace{{Type: "CALL", From: "0x" + a("ab"), To: "0x" + a("cc"), Calls: []evmrpc.CallTrace{
+					{Type: "CALL", From: "0x" + a("cc"), To: "0x" + a("21"), Value: "0x5"},
+					{Type: "CREATE", From: "0x" + a("cc"), To: "0x" + a("22"), Value: "0x5"},
+					{Type: "CREATE", From: "0x" + a("cc"), Error: "out of gas"},
+					{Type: "CALL", From: "0x" + a("cc"), To: "0x" + a("23"), Error: "execution reverted", Calls: []evmrpc.CallTrace{
+						{Type: "SELFDESTRUCT", From: "0x" + a("23"), To: "0x" + a("24"), Value: "0x5"}}},
+				}}}}}}},
 			// Burns: only the frame that holds value, and only if not rolled back.
 			{Result: &evmrpc.CallTrace{Type: "CALL", From: "0x" + a("99"), To: "0x" + a("98"), Calls: []evmrpc.CallTrace{
 				{Type: "SELFDESTRUCT", From: "0x" + a("97"), To: "0x" + a("97"), Value: "0x5"},
@@ -43,12 +52,19 @@ func TestTouchedAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{}
-	for _, b := range []string{"aa", "ab", "cc", "dd", "ee", "ef", "f1", "97"} {
+	want := map[string]bool{nativeAssetCall: true}
+	for _, b := range []string{"aa", "ab", "cc", "dd", "ee", "ef", "f1", "97", "21", "22", "23", "24"} {
 		want["0x"+a(b)] = true
 	}
 	if !reflect.DeepEqual(got.addresses, want) || !reflect.DeepEqual(got.burned, map[string]bool{"0x" + a("97"): true}) {
 		t.Errorf("got %v", got)
+	}
+	if got.hidden {
+		t.Error("the trace shows what the nativeAssetCall ran")
+	}
+	block.Traces[0].Result.Calls[0].Calls = nil
+	if got, err := touchedAddresses(block); err != nil || !got.hidden || !got.addresses["0x"+a("dd")] {
+		t.Errorf("without the inner calls: %v, %v", got, err)
 	}
 	block.Traces[0].Result = nil
 	if _, err := touchedAddresses(block); err == nil {
@@ -92,10 +108,11 @@ func TestBalanceCorrectionsAgainstClickHouse(t *testing.T) {
 
 	// Every block 1..60: the payer aa.. sends 10 to cc.., which passes 1 on to
 	// dd... Blocks 12 and 47: aa.. calls nativeAssetCall instead, inside which
-	// cc.. sends 7 to dd.. with no trace. In block 47 cc.. also sends dd.. 5 in a
+	// cc.. sends 7 to dd.. with no trace, and in block 12 also 2 to ff.., which
+	// only a fresh trace names. In block 47 cc.. also sends dd.. 5 in a
 	// frame that is rolled back, not recorded yet. Block 3: ee.. gets 4 from
 	// aa.., and in block 25 it burns them by self-destructing to itself.
-	aa, cc, dd, ee := strings.Repeat("aa", 20), strings.Repeat("cc", 20), strings.Repeat("dd", 20), strings.Repeat("ee", 20)
+	aa, cc, dd, ee, ff := strings.Repeat("aa", 20), strings.Repeat("cc", 20), strings.Repeat("dd", 20), strings.Repeat("ee", 20), strings.Repeat("ff", 20)
 	const native = "0100000000000000000000000000000000000002"
 	isNative := func(n int64) bool { return n == 12 || n == 47 }
 	type frame struct {
@@ -139,6 +156,12 @@ func TestBalanceCorrectionsAgainstClickHouse(t *testing.T) {
 			}
 			if isNative(n) && address == dd {
 				v += 7
+			}
+			if n == 12 && address == cc {
+				v -= 2
+			}
+			if n == 12 && address == ff {
+				v += 2
 			}
 			if address == aa {
 				v-- // gas
@@ -218,6 +241,9 @@ func TestBalanceCorrectionsAgainstClickHouse(t *testing.T) {
 					}
 					calls = append(calls, c)
 				}
+				if n == 12 {
+					calls = append(calls, call(frame{"CALL", aa, cc, 0, false}, `,"calls":[`+call(frame{"CALL", cc, ff, 2, false}, "")+`]`))
+				}
 				res = fmt.Sprintf(`[{"txHash":"%s","result":%s}]`, hash, call(frames(n)[0], `,"calls":[`+strings.Join(calls, ",")+`]`))
 			default:
 				t.Errorf("unexpected %s", q.Method)
@@ -244,7 +270,7 @@ func TestBalanceCorrectionsAgainstClickHouse(t *testing.T) {
 	}
 	check := func(step string) {
 		t.Helper()
-		for _, w := range []string{cc, dd, ee} {
+		for _, w := range []string{cc, dd, ee, ff} {
 			var v big.Int
 			must(conn.QueryRow(ctx, fmt.Sprintf(`SELECT balance FROM native_balances WHERE wallet = unhex('%s')`, w)).Scan(&v))
 			if want := truth(w, 60); v.Int64() != want {
@@ -257,7 +283,7 @@ func TestBalanceCorrectionsAgainstClickHouse(t *testing.T) {
 	if n := wrong(); n != 2 { // cc.. and ee.., dd.. sends nothing
 		t.Fatalf("audit found %d wrong wallets, want 2", n)
 	}
-	const want = "12:cc:-7 12:dd:7 25:ee:-4 47:cc:-7 47:dd:7"
+	const want = "12:cc:-9 12:dd:7 12:ff:2 25:ee:-4 47:cc:-7 47:dd:7"
 	for _, step := range []string{"--fix", "--fix again"} {
 		must(fixAuditedBalances(ctx, conn, opts, fetcher))
 		if got := corrections(); got != want {
