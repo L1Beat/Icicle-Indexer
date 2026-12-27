@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
 	"icicle/pkg/chwrapper"
@@ -47,7 +48,8 @@ var auditDigits = 3
 // the blocks to revert_block_lists. Balances are not changed.
 //
 // Phase 2 (--fix) re-traces the listed blocks, records their rolled-back frames
-// in raw_trace_reverts, and rebuilds only the row ranges that hold one. It then
+// in raw_trace_reverts. It then finds the transfers the node's traces leave out
+// (see correctUntraced), and rebuilds only the row ranges that hold either. It
 // clears the audit's progress, so the next phase 1 run is a fresh check.
 func RunBalanceAudit(ctx context.Context, opts BalanceAuditOptions) {
 	if opts.To == 0 || opts.RPC == "" {
@@ -161,7 +163,8 @@ func mergeDeltas(rows []delta) []delta {
 
 // badDeltas returns the indexes of the deltas that disagree with the chain,
 // and the error (Icicle minus chain) before each and at the end of each.
-// start is Icicle's balance before the first delta, first and last the errors
+// A change the chain made in a block Icicle has no delta for counts towards the
+// next delta. start is Icicle's balance before the first delta, first and last the errors
 // before the first and after the last one.
 func badDeltas(address string, ds []delta, start, first, last *big.Int, fetch balanceFetch) (idx []int, before, after map[int]*big.Int, err error) {
 	sums := make([]*big.Int, len(ds)+1)
@@ -352,10 +355,10 @@ func locateBlocks(ctx context.Context, conn driver.Conn, chainID, last uint32, w
 			balance.Add(balance, ranges[next].Net)
 		}
 		r := ranges[i]
-		perBlock, err := loadDeltas(ctx, conn, blockDeltasSQL, chainID, address[2:], r.From, r.To,
-			chainID, r.From, r.To, chainID, r.From, r.To,
-			chainID, address[2:], r.From, r.To, chainID, r.From, r.To,
-			chainID, address[2:], r.From, r.To)
+		perBlock, err := loadDeltas(ctx, conn, `SELECT block_number, block_number, net FROM (`+
+			blockDeltasSQL("block_number >= @from AND block_number <= @to", true)+`) ORDER BY block_number SETTINGS max_execution_time = 600`,
+			clickhouse.Named("chain", chainID), clickhouse.Named("addresses", []string{address[2:]}),
+			clickhouse.Named("from", r.From), clickhouse.Named("to", r.To))
 		if err != nil {
 			return nil, err
 		}
@@ -389,31 +392,43 @@ func locateBlocks(ctx context.Context, conn driver.Conn, chainID, last uint32, w
 	return blocks, nil
 }
 
-// blockDeltasSQL is one wallet's net change per block, from the same sources
-// native_balances.sql sums, read through the address-ordered tables.
-const blockDeltasSQL = `SELECT block_number, block_number, sum(net) FROM (
-	SELECT block_number, if(to = address, toInt256(value), toInt256(0)) - if(from = address, toInt256(value), toInt256(0)) AS net
+// blockDeltasSQL is the net change per address and block, from the same sources
+// native_balances.sql sums, read through the address-ordered tables. inBlocks
+// is the condition on block_number.
+func blockDeltasSQL(inBlocks string, corrections bool) string {
+	const wallets = `(SELECT toFixedString(unhex(arrayJoin(@addresses)), 20))`
+	q := `SELECT address, block_number, sum(net) AS net FROM (
+	SELECT address, block_number, if(to = address, toInt256(value), toInt256(0)) - if(from = address, toInt256(value), toInt256(0)) AS net
 	FROM (SELECT * FROM address_traces FINAL
-		WHERE chain_id = ? AND address = unhex(?) AND block_number >= ? AND block_number <= ?)
+		WHERE chain_id = @chain AND address IN ` + wallets + ` AND ` + inBlocks + `)
 	WHERE value > 0 AND tx_success AND call_type IN ('CALL', 'CREATE', 'CREATE2', 'SELFDESTRUCT')
 		AND (tx_hash, trace_address) NOT IN (
 			SELECT tx_hash, trace_address FROM raw_trace_reverts
-			WHERE chain_id = ? AND block_number >= ? AND block_number <= ?
+			WHERE chain_id = @chain AND ` + inBlocks + `
 			UNION ALL
 			SELECT tx_hash, trace_address FROM raw_traces
-			WHERE chain_id = ? AND block_number >= ? AND block_number <= ? AND reverted AND value > 0)
+			WHERE chain_id = @chain AND ` + inBlocks + ` AND reverted AND value > 0)
 	UNION ALL
-	SELECT t.block_number AS block_number,
+	SELECT t.address AS address, t.block_number AS block_number,
 		-toInt256(toUInt256(t.gas_used) * toUInt256(if(c.charged > 0, c.charged, t.gas_price))) AS net
 	FROM (SELECT * FROM address_txs FINAL
-		WHERE chain_id = ? AND address = unhex(?) AND from = address AND block_number >= ? AND block_number <= ?) AS t
+		WHERE chain_id = @chain AND address IN ` + wallets + ` AND from = address AND ` + inBlocks + `) AS t
 	LEFT ANY JOIN (SELECT hash, gas_price AS charged FROM raw_tx_gas_prices
-		WHERE chain_id = ? AND block_number >= ? AND block_number <= ?) AS c ON t.hash = c.hash
+		WHERE chain_id = @chain AND ` + inBlocks + `) AS c ON t.hash = c.hash
 	UNION ALL
-	SELECT block_number, if(kind = 'import', 1, -1) * toInt256(amount) * 1000000000 AS net
+	SELECT address, block_number, if(kind = 'import', 1, -1) * toInt256(amount) * 1000000000 AS net
 	FROM (SELECT * FROM raw_atomic_transfers FINAL
-		WHERE chain_id = ? AND address = unhex(?) AND block_number >= ? AND block_number <= ?)
-) GROUP BY block_number ORDER BY block_number SETTINGS max_execution_time = 600`
+		WHERE chain_id = @chain AND address IN ` + wallets + ` AND ` + inBlocks + `)`
+	if corrections {
+		q += `
+	UNION ALL
+	SELECT address, block_number, amount AS net
+	FROM (SELECT * FROM raw_balance_corrections FINAL
+		WHERE chain_id = @chain AND address IN ` + wallets + ` AND ` + inBlocks + `)`
+	}
+	return q + `
+) GROUP BY address, block_number`
+}
 
 // valueBlocksSQL lists the blocks with a value-moving frame of one wallet,
 // rolled back or not, straight from raw_traces.
@@ -487,6 +502,9 @@ func fixAuditedBalances(ctx context.Context, conn driver.Conn, opts BalanceAudit
 	if err := traceBlockList(ctx, conn, opts.revertOptions(), opts.key("trace"), list, fetcher); err != nil {
 		return err
 	}
+	if err := correctUntraced(ctx, conn, opts, last, fetcher); err != nil {
+		return err
+	}
 	fileSQL, err := os.ReadFile(filepath.Join(opts.SQLDir, "evm_incremental", "native_balances.sql"))
 	if err != nil {
 		return err
@@ -499,7 +517,7 @@ func fixAuditedBalances(ctx context.Context, conn driver.Conn, opts BalanceAudit
 		return err
 	}
 	// Audit last: until it is cleared, a stopped run repeats finished phases.
-	for _, phase := range []string{"trace", "rebuild", "audit"} {
+	for _, phase := range []string{"trace", "untraced", "rebuild", "audit"} {
 		if err := saveBackfillState(ctx, conn, opts.key(phase), 0, 0); err != nil {
 			return err
 		}
@@ -509,7 +527,7 @@ func fixAuditedBalances(ctx context.Context, conn driver.Conn, opts BalanceAudit
 }
 
 // rebuildListedRanges rebuilds the row ranges that hold a listed block with a
-// recorded rollback. State works like in recomputeNativeBalances: next is the
+// recorded rollback, and those that hold a balance correction. State works like in recomputeNativeBalances: next is the
 // first block not yet rebuilt, cutoff the end of a rebuild that may have
 // deleted its rows already, or 0.
 func rebuildListedRanges(ctx context.Context, conn driver.Conn, opts BalanceAuditOptions, list string, last uint32, insertSQL string) error {
@@ -533,23 +551,15 @@ func rebuildListedRanges(ctx context.Context, conn driver.Conn, opts BalanceAudi
 		}
 		next = pending + 1
 	}
-	rows, err := conn.Query(ctx, `SELECT DISTINCT block_number FROM raw_trace_reverts
-		WHERE chain_id = ? AND block_number >= ? AND block_number <= ?
-			AND block_number IN (SELECT block_number FROM revert_block_lists WHERE list = ?)
-		ORDER BY block_number`, opts.ChainID, next, last, list)
+	blocks, err := loadBlocks(ctx, conn, `SELECT DISTINCT block_number FROM (
+			SELECT block_number FROM raw_trace_reverts WHERE chain_id = @chain
+				AND block_number IN (SELECT block_number FROM revert_block_lists WHERE list = @list)
+			UNION ALL
+			SELECT block_number FROM raw_balance_corrections WHERE chain_id = @chain
+		) WHERE block_number >= @from AND block_number <= @last ORDER BY block_number`,
+		clickhouse.Named("chain", opts.ChainID), clickhouse.Named("list", list),
+		clickhouse.Named("from", next), clickhouse.Named("last", last))
 	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var blocks []uint32
-	for rows.Next() {
-		var b uint32
-		if err := rows.Scan(&b); err != nil {
-			return err
-		}
-		blocks = append(blocks, b)
-	}
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	ranges, err := loadBlockRanges(ctx, conn, opts.ChainID, next, last, false)
@@ -557,7 +567,7 @@ func rebuildListedRanges(ctx context.Context, conn driver.Conn, opts BalanceAudi
 		return err
 	}
 	todo := rangesWithBlocks(ranges, blocks)
-	slog.Info("balance-audit: rebuilding balance ranges", "ranges", len(todo), "blocks_with_rollbacks", len(blocks))
+	slog.Info("balance-audit: rebuilding balance ranges", "ranges", len(todo), "blocks_to_apply", len(blocks))
 	start := time.Now()
 	for i, r := range todo {
 		if err := ctx.Err(); err != nil {

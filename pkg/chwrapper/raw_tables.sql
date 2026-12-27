@@ -113,6 +113,19 @@ CREATE TABLE IF NOT EXISTS raw_trace_reverts (
 ) ENGINE = ReplacingMergeTree
 ORDER BY (chain_id, block_number, tx_hash, trace_address);
 
+-- AVAX that moved without a trace, in wei, negative when it left the address:
+-- calls made through the nativeAssetCall precompile (until 2022-09), and
+-- contracts that burned their balance by self-destructing to themselves. Filled
+-- by balance-audit --fix as the chain's balance change minus what the raw tables
+-- explain, and read by the balance recompute.
+CREATE TABLE IF NOT EXISTS raw_balance_corrections (
+    chain_id UInt32,
+    block_number UInt32,
+    address FixedString(20),
+    amount Int256
+) ENGINE = ReplacingMergeTree
+ORDER BY (chain_id, block_number, address);
+
 -- Charged gas prices for rows whose raw_txs.gas_price is wrong: indexed between
 -- Helicon (2026-09-22) and the switch to the receipt's effectiveGasPrice. Filled
 -- by gas-price-backfill, read by the fee metrics and the balance recompute.

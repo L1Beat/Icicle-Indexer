@@ -224,9 +224,26 @@ const chargedTxs = `FROM (
         WHERE t.chain_id = @chain_id AND t.block_number >= @from_block AND t.block_number <= @to_block
     ) AS txs`
 
+// balanceCorrections is a further branch for the same INSERT: AVAX that moved
+// without a trace, found by balance-audit --fix.
+const balanceCorrections = `
+
+    UNION ALL
+
+    SELECT
+        address as wallet,
+        if(amount > 0, toUInt256(amount), toUInt256(0)) as deposit_amount,
+        if(amount < 0, toUInt256(-amount), toUInt256(0)) as withdrawal_amount,
+        toUInt256(0) as gas_amount,
+        toUInt256(0) as atomic_in_amount,
+        toUInt256(0) as atomic_out_amount
+    FROM raw_balance_corrections FINAL
+    WHERE chain_id = @chain_id AND block_number >= @from_block AND block_number <= @to_block
+) transfers`
+
 // recomputeInsertSQL returns the indexer's native_balance_changes INSERT with
-// the anti-join added to both trace branches and the corrected gas prices, so
-// the correction cannot drift from the live job's logic.
+// the anti-join added to both trace branches, the corrected gas prices and the
+// balance corrections, so the correction cannot drift from the live job's logic.
 func recomputeInsertSQL(fileSQL string) (string, error) {
 	var lines []string
 	for _, l := range strings.Split(fileSQL, "\n") {
@@ -250,7 +267,11 @@ func recomputeInsertSQL(fileSQL string) (string, error) {
 	if n := strings.Count(stmt, "FROM raw_txs"); n != 1 {
 		return "", fmt.Errorf("expected 1 gas branch reading raw_txs, found %d", n)
 	}
+	if n := strings.Count(stmt, "\n) transfers"); n != 1 {
+		return "", fmt.Errorf("expected 1 closing \") transfers\", found %d", n)
+	}
 	stmt = strings.Replace(stmt, "FROM raw_txs", chargedTxs, 1)
+	stmt = strings.Replace(stmt, "\n) transfers", balanceCorrections, 1)
 	return strings.ReplaceAll(stmt, "AND NOT reverted", "AND NOT reverted"+revertAntiJoin), nil
 }
 
