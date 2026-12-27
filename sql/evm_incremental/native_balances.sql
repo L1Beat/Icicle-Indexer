@@ -88,7 +88,8 @@ FROM (
     -- Value sent via CALL, contract creation, or SELFDESTRUCT. A contract that
     -- names itself as beneficiary nets to zero, which is right under EIP-6780.
     -- Before EIP-6780 activated on the chain that balance was burned instead,
-    -- which this leaves counted (rare).
+    -- which this leaves counted (rare) until balance-audit --fix records it in
+    -- raw_balance_corrections.
     SELECT
         from as wallet,
         toUInt256(0) as deposit_amount,
