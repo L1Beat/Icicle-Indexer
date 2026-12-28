@@ -92,6 +92,11 @@ func wipePChainTables(conn driver.Conn, all bool) error {
 			fmt.Printf("  Note: %s (may not exist)\n", err)
 		}
 
+		if err := conn.Exec(ctx, "TRUNCATE TABLE IF EXISTS p_chain_tx_fees"); err != nil {
+			fmt.Printf("  Note: %s (may not exist)\n", err)
+		}
+		fmt.Println("After the resync, run scripts/backfill_pchain_tx_fees.sql to correct the times of old P-chain fees")
+
 		// Reset P-chain sync watermark (p_chain_id = 0 for mainnet)
 		fmt.Println("Resetting P-chain sync watermark...")
 		if err := conn.Exec(ctx, "DELETE FROM sync_watermark WHERE chain_id = 0"); err != nil {
@@ -172,6 +177,10 @@ func wipeCalculatedTables(conn driver.Conn, all bool) error {
 		keepTables["raw_logs"] = true
 		keepTables["p_chain_txs"] = true
 		keepTables["sync_watermark"] = true
+		// Derived, but only a manual script can refill its history
+		// (scripts/backfill_pchain_tx_fees.sql), so keep it with its source.
+		keepTables["p_chain_tx_fees"] = true
+		keepTables["p_chain_tx_fees_mv"] = true
 	}
 
 	var tables []struct {

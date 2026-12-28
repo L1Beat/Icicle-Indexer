@@ -2358,7 +2358,7 @@
         },
         "/api/v1/metrics/burned/total": {
             "get": {
-                "description": "All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). Unindexed chains are null.",
+                "description": "All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees, without the fees of imports and exports to other chains. The X-Chain is not indexed: it is null and not in the total.",
                 "produces": [
                     "application/json"
                 ],
@@ -3752,6 +3752,78 @@
                                             "items": {
                                                 "$ref": "#/definitions/api.LendingTotalsPoint"
                                             }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/api.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/metrics/pchain/fees/burned": {
+            "get": {
+                "description": "Transaction fees burned on the P-Chain, per period and all-time, in nAVAX. All of a P-Chain fee is burned. AVAX a transaction moves into an L1 validator's balance is not a fee and is left out; validators use it up over time, see /metrics/fees/daily. Periods without fees are omitted.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Metrics - Fees"
+                ],
+                "summary": "Get P-Chain transaction fee burn",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "day",
+                        "description": "hour, day, week, or month",
+                        "name": "granularity",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Start time (date, RFC3339, or unix timestamp)",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "End time (date, RFC3339, or unix timestamp)",
+                        "name": "to",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Number of latest periods (max 1000)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/api.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/api.PChainFeeBurnResponse"
                                         }
                                     }
                                 }
@@ -7094,6 +7166,48 @@
                 "tx_count": {
                     "type": "integer",
                     "example": 3
+                }
+            }
+        },
+        "api.PChainFeeBurnPoint": {
+            "type": "object",
+            "properties": {
+                "period": {
+                    "type": "string"
+                },
+                "total_burned": {
+                    "description": "nAVAX",
+                    "type": "string",
+                    "example": "123456789"
+                },
+                "tx_count": {
+                    "description": "Transactions that paid a fee",
+                    "type": "integer",
+                    "example": 2500
+                }
+            }
+        },
+        "api.PChainFeeBurnResponse": {
+            "type": "object",
+            "properties": {
+                "granularity": {
+                    "type": "string",
+                    "example": "day"
+                },
+                "series": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/api.PChainFeeBurnPoint"
+                    }
+                },
+                "total_burned": {
+                    "description": "All-time, nAVAX",
+                    "type": "string",
+                    "example": "12345678900000"
+                },
+                "unit": {
+                    "type": "string",
+                    "example": "nAVAX"
                 }
             }
         },
