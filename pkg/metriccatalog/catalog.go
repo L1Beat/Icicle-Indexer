@@ -129,11 +129,6 @@ var Metrics = map[string]Metric{
 		Description: "Highest gas price paid by one transaction.",
 		Unit:        "wei", Aggregation: Max,
 	},
-	"fees_paid": {
-		Description: "Fees paid, gas_used × gas price.",
-		Unit:        "wei", Aggregation: Sum,
-		Note: "Defective: summed in wei in a 64-bit integer, which wraps above about 18.45 AVAX per period, so most values are wrong. Use fees_burned_total.",
-	},
 	"fees_burned_total": {
 		Description: "Fees paid, gas_used × gas price. On the C-Chain all of it is burned.",
 		Unit:        "nAVAX", Aggregation: Sum,

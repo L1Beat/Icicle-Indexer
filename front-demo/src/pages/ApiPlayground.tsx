@@ -74,7 +74,7 @@ const endpoints: Endpoint[] = [
     params: [
       { name: 'chainId', type: 'path', default: '43114' },
       { name: 'metric', type: 'path', default: 'tx_count', options: [
-        'tx_count', 'active_addresses', 'active_senders', 'fees_paid', 'gas_used',
+        'tx_count', 'active_addresses', 'active_senders', 'fees_burned_total', 'gas_used',
         'contracts', 'deployers', 'avg_tps', 'max_tps', 'avg_gps', 'max_gps',
         'avg_gas_price', 'max_gas_price', 'icm_total', 'icm_sent', 'icm_received',
         'usdc_volume', 'cumulative_tx_count', 'cumulative_addresses', 'cumulative_contracts', 'cumulative_deployers'

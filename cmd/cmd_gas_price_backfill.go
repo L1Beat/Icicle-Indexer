@@ -28,7 +28,7 @@ type GasPriceBackfillOptions struct {
 }
 
 // gasPriceMetrics are the evm_metrics files that read raw_txs.gas_price.
-var gasPriceMetrics = []string{"fees_burned_total", "fees_burned_base", "fees_paid", "avg_gas_price", "max_gas_price"}
+var gasPriceMetrics = []string{"fees_burned_total", "fees_burned_base", "avg_gas_price", "max_gas_price"}
 
 // RunGasPriceBackfill runs one of two phases, both safe next to the live indexer.
 //
