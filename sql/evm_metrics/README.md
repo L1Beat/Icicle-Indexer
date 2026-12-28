@@ -148,7 +148,8 @@ WHERE chain_id = {chain_id:UInt32}
 - **max_gps** - Maximum GPS within period (regular only)
 - **avg_gas_price** - Average gas price (regular only)
 - **max_gas_price** - Maximum gas price (regular only)
-- **fees_paid** - Total fees paid, UInt256 (regular only)
+- **fees_burned_total** - Total fees paid, in nAVAX to fit UInt64 (regular only)
+- **fees_burned_base** - Base-fee part of the fees paid, in nAVAX (regular only)
 - **gas_limit_stats** - gas_limit, gas_limit_calls, gas_used_calls, tx_count_calls, half_limit_txs, half_limit_calls, plus gas_limit/gas_used/tx_count for 1-68 B calldata (_short_calls), from one raw_txs scan (regular only)
 
 ### Address Metrics

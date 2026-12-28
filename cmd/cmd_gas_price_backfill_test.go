@@ -155,7 +155,6 @@ func TestGasPriceBackfillAgainstClickHouse(t *testing.T) {
 	for m, want := range map[string]uint64{
 		"fees_burned_total": 1000 * (24*20 + 24*15),
 		"fees_burned_base":  1000 * (24*19 + 24*15), // capped at the price paid
-		"fees_paid":         1000 * (24*20 + 24*15) * gwei,
 		"avg_gas_price":     17_500_000_000,
 		"max_gas_price":     20 * gwei,
 	} {

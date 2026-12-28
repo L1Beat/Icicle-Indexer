@@ -3010,7 +3010,8 @@ Get time series data for a specific metric.
 - `tx_count` — Transaction count
 - `active_addresses` — Unique active addresses
 - `active_senders` — Unique senders
-- `fees_paid` — Total fees in wei
+- `fees_burned_total` — Transaction fees paid (gas used × gas price) in nAVAX; multiply by 1e9 for wei. All of it is burned on the C-Chain
+- `fees_burned_base` — The base-fee part of `fees_burned_total`, in nAVAX
 - `gas_used` — Total gas used
 - `contracts` — New contracts deployed
 - `deployers` — Unique contract deployers

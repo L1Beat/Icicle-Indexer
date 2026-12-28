@@ -219,7 +219,8 @@ cumulative_contracts_{granularity}
 cumulative_deployers_{granularity}
 cumulative_tx_count_{granularity}
 deployers_{granularity}
-fees_paid_{granularity}
+fees_burned_base_{granularity}
+fees_burned_total_{granularity}
 gas_used_{granularity}
 icm_received_{granularity}
 icm_sent_{granularity}
