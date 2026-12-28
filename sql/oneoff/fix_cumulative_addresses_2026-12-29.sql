@@ -9,6 +9,8 @@
 -- are already right stay as they are.
 -- Step 2 recomputes all four series from that registry, from May 2026 up to each
 -- watermark. Later periods are left to the indexer, which adds to the last value.
+-- Periods that already have a row are kept even with no new address left in them:
+-- step 1 can move the only one back to 29 May, and the old row has to be replaced.
 --
 -- Run with the INDEXER STOPPED, so that it cannot add to an old value meanwhile.
 -- Safe to run again.
@@ -39,18 +41,28 @@ FROM (
         sum(new_count) OVER (PARTITION BY granularity ORDER BY period
             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS value
     FROM (
-        SELECT p.1 AS granularity, p.2 AS period, count() AS new_count
+        SELECT granularity, period, sum(n) AS new_count
         FROM (
-            SELECT first_seen
-            FROM evm_address_first_seen FINAL
-            WHERE chain_id = 43114
+            SELECT p.1 AS granularity, p.2 AS period, count() AS n
+            FROM (
+                SELECT first_seen
+                FROM evm_address_first_seen FINAL
+                WHERE chain_id = 43114
+            )
+            ARRAY JOIN [
+                ('hour', toDateTime64(toStartOfHour(first_seen), 3, 'UTC')),
+                ('day', toDateTime64(toStartOfDay(first_seen), 3, 'UTC')),
+                ('week', toDateTime64(toStartOfWeek(first_seen), 3, 'UTC')),
+                ('month', toDateTime64(toStartOfMonth(first_seen), 3, 'UTC'))
+            ] AS p
+            GROUP BY granularity, period
+
+            UNION ALL
+
+            SELECT toString(granularity) AS granularity, period, 0 AS n
+            FROM metrics
+            WHERE chain_id = 43114 AND metric_name = 'cumulative_addresses'
         )
-        ARRAY JOIN [
-            ('hour', toDateTime64(toStartOfHour(first_seen), 3, 'UTC')),
-            ('day', toDateTime64(toStartOfDay(first_seen), 3, 'UTC')),
-            ('week', toDateTime64(toStartOfWeek(first_seen), 3, 'UTC')),
-            ('month', toDateTime64(toStartOfMonth(first_seen), 3, 'UTC'))
-        ] AS p
         GROUP BY granularity, period
     )
 ) AS c
