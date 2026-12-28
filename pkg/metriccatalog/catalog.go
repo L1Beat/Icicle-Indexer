@@ -150,7 +150,6 @@ var Metrics = map[string]Metric{
 	"cumulative_addresses": {
 		Description: "Distinct addresses that sent or received any call frame, from genesis through the end of the period.",
 		Unit:        "addresses", Aggregation: RunningTotal,
-		Note: "Day, week and month values run slightly below hour since a 2026-05 backfill. The hour series is the correct one.",
 	},
 	"exposed_eoas": {
 		Description: "Distinct addresses that have sent at least one top-level transaction (their public key is on-chain), from genesis through the end of the period. Failed transactions count, and EIP-7702-delegated accounts count.",
