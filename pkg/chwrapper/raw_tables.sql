@@ -269,6 +269,48 @@ ORDER BY (p_chain_id, tx_id);
 -- IMPORTANT: For existing tables, use FINAL or DISTINCT in queries to get deduplicated results.
 -- Migration note: If migrating from MergeTree, recreate table and re-sync data.
 
+-- Transaction fees burned on the P-Chain, one row per transaction that paid one.
+-- fee = AVAX in - AVAX out - AVAX staked - AVAX moved into L1 validator balances.
+-- That last part is not burned by the transaction: validators use it up over
+-- time, which l1_fee_stats and /metrics/fees track.
+-- Filled by the view below. scripts/backfill_pchain_tx_fees.sql fills history
+-- and corrects block_time for pre-Banff blocks, whose time in p_chain_txs is
+-- only an estimate, so run it again after a resync from genesis.
+CREATE TABLE IF NOT EXISTS p_chain_tx_fees (
+    p_chain_id UInt32,
+    block_number UInt64,
+    block_time DateTime64(3, 'UTC'),
+    tx_id String,
+    tx_type LowCardinality(String),
+    fee UInt64  -- nAVAX
+) ENGINE = ReplacingMergeTree
+ORDER BY (p_chain_id, block_number, tx_id);
+
+-- Amounts sit one level deeper when the AVAX is locked (stakeable.LockIn/LockOut),
+-- so both levels are added and the missing one is 0. The asset is mainnet AVAX.
+-- The backfill script repeats this fee expression, keep them the same.
+CREATE MATERIALIZED VIEW IF NOT EXISTS p_chain_tx_fees_mv TO p_chain_tx_fees AS
+SELECT p_chain_id, block_number, block_time, tx_id, tx_type, toUInt64(net) AS fee
+FROM (
+    SELECT p_chain_id, block_number, block_time, tx_id, tx_type,
+        arraySum(x -> if(x.assetID = 'FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z', toInt64(x.input.amount + x.input.input.amount), 0),
+            JSONExtract(ifNull(toJSONString(tx_data.inputs), ''), 'Array(Tuple(assetID String, input Tuple(amount UInt64, input Tuple(amount UInt64))))'))
+        + arraySum(x -> if(x.assetID = 'FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z', toInt64(x.input.amount + x.input.input.amount), 0),
+            JSONExtract(ifNull(toJSONString(tx_data.importedInputs), ''), 'Array(Tuple(assetID String, input Tuple(amount UInt64, input Tuple(amount UInt64))))'))
+        - arraySum(x -> if(x.assetID = 'FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z', toInt64(x.output.amount + x.output.output.amount), 0),
+            JSONExtract(ifNull(toJSONString(tx_data.outputs), ''), 'Array(Tuple(assetID String, output Tuple(amount UInt64, output Tuple(amount UInt64))))'))
+        - arraySum(x -> if(x.assetID = 'FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z', toInt64(x.output.amount + x.output.output.amount), 0),
+            JSONExtract(ifNull(toJSONString(tx_data.exportedOutputs), ''), 'Array(Tuple(assetID String, output Tuple(amount UInt64, output Tuple(amount UInt64))))'))
+        - arraySum(x -> if(x.assetID = 'FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z', toInt64(x.output.amount + x.output.output.amount), 0),
+            JSONExtract(ifNull(toJSONString(tx_data.stake), ''), 'Array(Tuple(assetID String, output Tuple(amount UInt64, output Tuple(amount UInt64))))'))
+        - if(tx_type IN ('RegisterL1Validator', 'IncreaseL1ValidatorBalance'), toInt64OrZero(toString(tx_data.balance)), 0)
+        - if(tx_type = 'ConvertSubnetToL1', arraySum(v -> toInt64(v.balance),
+            JSONExtract(ifNull(toJSONString(tx_data.validators), ''), 'Array(Tuple(balance UInt64))')), 0) AS net
+    FROM p_chain_txs
+    WHERE tx_type NOT IN ('RewardValidator', 'AdvanceTime')
+)
+WHERE net > 0;
+
 -- L1 Validator State table - tracks current state of L1 validators
 CREATE TABLE IF NOT EXISTS l1_validator_state (
     -- Identifiers

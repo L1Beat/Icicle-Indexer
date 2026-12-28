@@ -1901,6 +1901,36 @@ definitions:
         example: 3
         type: integer
     type: object
+  api.PChainFeeBurnPoint:
+    properties:
+      period:
+        type: string
+      total_burned:
+        description: nAVAX
+        example: "123456789"
+        type: string
+      tx_count:
+        description: Transactions that paid a fee
+        example: 2500
+        type: integer
+    type: object
+  api.PChainFeeBurnResponse:
+    properties:
+      granularity:
+        example: day
+        type: string
+      series:
+        items:
+          $ref: '#/definitions/api.PChainFeeBurnPoint'
+        type: array
+      total_burned:
+        description: All-time, nAVAX
+        example: "12345678900000"
+        type: string
+      unit:
+        example: nAVAX
+        type: string
+    type: object
   api.PChainStats:
     properties:
       active_chains:
@@ -4533,8 +4563,11 @@ paths:
       - Metrics - Bridges
   /api/v1/metrics/burned/total:
     get:
-      description: All-time AVAX burned across Avalanche, split P/X/C. Amounts are
-        nAVAX (1 nAVAX = 1e9 wei). Unindexed chains are null.
+      description: 'All-time AVAX burned across Avalanche, split P/X/C. Amounts are
+        nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus
+        L1 validator fees. The C-Chain figure is its EVM transaction fees, without
+        the fees of imports and exports to other chains. The X-Chain is not indexed:
+        it is null and not in the total.'
       produces:
       - application/json
       responses:
@@ -5471,6 +5504,54 @@ paths:
       summary: Lending USD totals history
       tags:
       - Metrics - Staking
+  /api/v1/metrics/pchain/fees/burned:
+    get:
+      description: Transaction fees burned on the P-Chain, per period and all-time,
+        in nAVAX. All of a P-Chain fee is burned. AVAX a transaction moves into an
+        L1 validator's balance is not a fee and is left out; validators use it up
+        over time, see /metrics/fees/daily. Periods without fees are omitted.
+      parameters:
+      - default: day
+        description: hour, day, week, or month
+        in: query
+        name: granularity
+        type: string
+      - description: Start time (date, RFC3339, or unix timestamp)
+        in: query
+        name: from
+        type: string
+      - description: End time (date, RFC3339, or unix timestamp)
+        in: query
+        name: to
+        type: string
+      - default: 20
+        description: Number of latest periods (max 1000)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.PChainFeeBurnResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.ErrorResponse'
+      summary: Get P-Chain transaction fee burn
+      tags:
+      - Metrics - Fees
   /api/v1/metrics/perps:
     get:
       description: Volume, long/short split, trades, traders, fees and liquidations

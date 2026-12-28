@@ -841,10 +841,9 @@ type NetworkBurnedTotal struct {
 }
 
 // handleNetworkBurnedTotal returns the network-wide all-time AVAX burned, split
-// by chain. Only the C-Chain is indexed today; P-Chain and X-Chain are reported
-// as null until their fee data is computed.
+// by chain. The X-Chain is not indexed, so it is null and not in the total.
 // @Summary Get network total AVAX burned
-// @Description All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). Unindexed chains are null.
+// @Description All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees, without the fees of imports and exports to other chains. The X-Chain is not indexed: it is null and not in the total.
 // @Tags Metrics - Fees
 // @Produce json
 // @Success 200 {object} Response{data=NetworkBurnedTotal}
@@ -868,16 +867,25 @@ func (s *Server) handleNetworkBurnedTotal(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	cStr := strconv.FormatUint(cTotal, 10)
+	txFees, err := s.pchainTxFeesBurned(ctx)
+	if err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
+	l1Fees, err := s.l1ValidatorFeesBurned(ctx)
+	if err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
 
-	// P-Chain and X-Chain burn aren't indexed yet -> null. The network total is
-	// the sum of the chains we can actually measure (C-Chain only, for now).
+	cStr := strconv.FormatUint(cTotal, 10)
+	pStr := strconv.FormatUint(txFees+l1Fees, 10)
 	resp := NetworkBurnedTotal{
 		Unit:        "nAVAX",
-		TotalBurned: cStr,
+		TotalBurned: strconv.FormatUint(cTotal+txFees+l1Fees, 10),
 		ByChain: BurnedByChain{
-			PChain: nil,
-			XChain: nil,
+			PChain: &pStr,
+			XChain: nil, // not indexed
 			CChain: &cStr,
 		},
 		UpdatedAt: updatedAt,

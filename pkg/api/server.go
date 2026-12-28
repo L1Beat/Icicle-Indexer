@@ -265,6 +265,7 @@ func (s *Server) registerRoutes(cfg Config) {
 	s.router.HandleFunc("GET /api/v1/metrics/evm/{chainId}/timeseries", s.requireIndexedChain(s.handleListMetrics))
 	s.router.HandleFunc("GET /api/v1/metrics/evm/{chainId}/timeseries/{metric}", s.requireIndexedChain(s.handleGetMetric))
 	s.router.HandleFunc("GET /api/v1/metrics/evm/{chainId}/fees/burned", s.requireIndexedChain(s.handleFeeBurn))
+	s.router.HandleFunc("GET /api/v1/metrics/pchain/fees/burned", s.handlePChainFeeBurn)
 	s.router.HandleFunc("GET /api/v1/metrics/burned/total", s.handleNetworkBurnedTotal)
 
 	// Indexer Status
