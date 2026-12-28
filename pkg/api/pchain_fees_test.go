@@ -60,23 +60,28 @@ func TestPChainFeesAgainstClickHouse(t *testing.T) {
 		WantTime    int64           `json:"want_time"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &txs))
-	batch, err := conn.PrepareBatch(ctx, `INSERT INTO p_chain_txs (tx_id, tx_type, block_number, block_time, p_chain_id, tx_data)`)
-	require.NoError(t, err)
 	type row struct {
 		Fee  uint64
 		Time int64
 	}
 	stored, want := map[string]row{}, map[string]row{}
 	var total uint64
+	insert := func() {
+		batch, err := conn.PrepareBatch(ctx, `INSERT INTO p_chain_txs (tx_id, tx_type, block_number, block_time, p_chain_id, tx_data)`)
+		require.NoError(t, err)
+		for _, tx := range txs {
+			require.NoError(t, batch.Append(tx.TxID, tx.TxType, tx.BlockNumber, tx.BlockTime, uint32(0), string(tx.TxData)))
+		}
+		require.NoError(t, batch.Send())
+	}
+	insert()
 	for _, tx := range txs {
-		require.NoError(t, batch.Append(tx.TxID, tx.TxType, tx.BlockNumber, tx.BlockTime, uint32(0), string(tx.TxData)))
 		if tx.WantFee > 0 {
 			stored[tx.TxID] = row{tx.WantFee, tx.BlockTime.Unix()}
 			want[tx.TxID] = row{tx.WantFee, tx.WantTime}
 			total += tx.WantFee
 		}
 	}
-	require.NoError(t, batch.Send())
 	fees := func(conn driver.Conn) map[string]row {
 		rows, err := conn.Query(ctx, `SELECT tx_id, fee, toInt64(toUnixTimestamp(block_time)) FROM p_chain_tx_fees FINAL`)
 		require.NoError(t, err)
@@ -100,6 +105,8 @@ func TestPChainFeesAgainstClickHouse(t *testing.T) {
 		require.NoError(t, conn.Exec(ctx, sql))
 		require.Equal(t, want, fees(conn), "backfill")
 	}
+	insert()
+	require.Equal(t, want, fees(conn), "a resynced block must not bring the estimated time back")
 	// The script alone, as for history from before the view existed.
 	require.NoError(t, conn.Exec(ctx, "TRUNCATE TABLE p_chain_tx_fees"))
 	require.NoError(t, conn.Exec(ctx, sql))

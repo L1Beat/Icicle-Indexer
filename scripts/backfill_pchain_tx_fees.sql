@@ -7,12 +7,12 @@
 -- estimate (2020-09-21 plus 2 seconds per block) that is up to two years off.
 -- The chain's clock was set by AdvanceTime transactions, so those rows take the
 -- time of the last one. Before the first one the clock stood at genesis.
-INSERT INTO p_chain_tx_fees (p_chain_id, block_number, block_time, tx_id, tx_type, fee)
+INSERT INTO p_chain_tx_fees (p_chain_id, block_number, block_time, tx_id, tx_type, fee, backfilled)
 SELECT
     t.p_chain_id, t.block_number,
     if(t.block_time = toDateTime64('2020-09-21 00:00:00', 3, 'UTC') + toIntervalSecond(t.block_number * 2),
         toDateTime64(greatest(a.chain_time, 1599696000), 3, 'UTC'), t.block_time) AS block_time,
-    t.tx_id, t.tx_type, toUInt64(t.net) AS fee
+    t.tx_id, t.tx_type, toUInt64(t.net) AS fee, 1 AS backfilled
 FROM (
     SELECT p_chain_id, block_number, block_time, tx_id, tx_type,
         arraySum(x -> if(x.assetID = 'FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z', toInt64(x.input.amount + x.input.input.amount), 0),

@@ -275,15 +275,17 @@ ORDER BY (p_chain_id, tx_id);
 -- time, which l1_fee_stats and /metrics/fees track.
 -- Filled by the view below. scripts/backfill_pchain_tx_fees.sql fills history
 -- and corrects block_time for pre-Banff blocks, whose time in p_chain_txs is
--- only an estimate, so run it again after a resync from genesis.
+-- only an estimate, so run it again after a resync from genesis. Rows from the
+-- script have backfilled = 1 and win over the view's when a block is inserted again.
 CREATE TABLE IF NOT EXISTS p_chain_tx_fees (
     p_chain_id UInt32,
     block_number UInt64,
     block_time DateTime64(3, 'UTC'),
     tx_id String,
     tx_type LowCardinality(String),
-    fee UInt64  -- nAVAX
-) ENGINE = ReplacingMergeTree
+    fee UInt64,  -- nAVAX
+    backfilled UInt8 DEFAULT 0
+) ENGINE = ReplacingMergeTree(backfilled)
 ORDER BY (p_chain_id, block_number, tx_id);
 
 -- Amounts sit one level deeper when the AVAX is locked (stakeable.LockIn/LockOut),
