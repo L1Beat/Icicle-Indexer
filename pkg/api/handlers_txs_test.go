@@ -59,10 +59,8 @@ func TestHandleListTxs_DatabaseError(t *testing.T) {
 func TestHandleListTxs_Pagination(t *testing.T) {
 	mock := &MockConn{
 		QueryFunc: func(ctx context.Context, query string, args ...interface{}) (driver.Rows, error) {
-			require.Len(t, args, 3)
-			assert.Equal(t, uint32(43114), args[0])
-			assert.Equal(t, 26, args[1]) // fetchLimit = limit+1
-			assert.Equal(t, 50, args[2])
+			// chain, chain and limit+1+offset for the block range, then limit+1 and offset
+			assert.Equal(t, []interface{}{uint32(43114), uint32(43114), 76, 26, 50}, args)
 			return NewMockRows([]string{"chain_id", "hash", "block_number", "block_time", "transaction_index", "from", "to", "value", "gas_limit", "gas_price", "gas_used", "success", "type"}, [][]interface{}{}), nil
 		},
 	}
@@ -230,7 +228,7 @@ func TestHandleAddressTxs_ReadsLookupInKeyOrder(t *testing.T) {
 	assert.Contains(t, gotQuery, "ORDER BY chain_id DESC, address DESC, block_number DESC, transaction_index DESC")
 	assert.Contains(t, gotQuery, "(block_number, transaction_index) < (?, ?)")
 	assert.NotContains(t, gotQuery, "raw_txs")
-	assert.Equal(t, []interface{}{uint32(43114), "742d35cc6634c0532925a3b844bc9e7595f0a521", uint64(500), uint16(3), 11, 0}, gotArgs)
+	assert.Equal(t, []interface{}{uint32(43114), "742d35cc6634c0532925a3b844bc9e7595f0a521", uint64(500), uint64(500), uint16(3), 11, 0}, gotArgs)
 }
 
 // Internal txs page by (block, tx index, trace position): next_cursor carries
@@ -257,14 +255,14 @@ func TestHandleAddressInternalTxs_TraceCursor(t *testing.T) {
 
 	MakeRequest(t, server, "GET", base+"&cursor=500:3:0.1")
 	assert.Contains(t, gotQuery, "(block_number, transaction_index, trace_address) < (?, ?, ?)")
-	assert.Equal(t, []interface{}{uint32(43114), "742d35cc6634c0532925a3b844bc9e7595f0a521", uint32(500), uint16(3), []uint16{0, 1}, 2, 0}, gotArgs)
+	assert.Equal(t, []interface{}{uint32(43114), "742d35cc6634c0532925a3b844bc9e7595f0a521", uint32(500), uint32(500), uint16(3), []uint16{0, 1}, 2, 0}, gotArgs)
 
 	// A top-level call has an empty trace position.
 	MakeRequest(t, server, "GET", base+"&cursor=500:3:")
-	assert.Equal(t, []uint16{}, gotArgs[4])
+	assert.Equal(t, []uint16{}, gotArgs[5])
 
 	// The old <block>:<tx_index> cursor still works.
 	MakeRequest(t, server, "GET", base+"&cursor=500:3")
 	assert.Contains(t, gotQuery, "(block_number, transaction_index) < (?, ?)")
-	assert.Equal(t, []interface{}{uint32(43114), "742d35cc6634c0532925a3b844bc9e7595f0a521", uint32(500), uint16(3), 2, 0}, gotArgs)
+	assert.Equal(t, []interface{}{uint32(43114), "742d35cc6634c0532925a3b844bc9e7595f0a521", uint32(500), uint32(500), uint16(3), 2, 0}, gotArgs)
 }
