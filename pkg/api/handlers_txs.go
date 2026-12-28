@@ -243,24 +243,8 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 			args = []interface{}{chainID, parsed, fetchLimit, offset}
 		}
 	}
-	if query == "" && cursor != nil && cursor.HasTxIndex {
-		query = `
-			SELECT ` + txSelectCols + `
-			FROM raw_txs
-			WHERE chain_id = ? AND (block_number, transaction_index) < (?, ?)
-			ORDER BY block_number DESC, transaction_index DESC
-			LIMIT ?
-		`
-		args = []interface{}{chainID, cursor.BlockNumber, cursor.TxIndex, fetchLimit}
-	} else if query == "" {
-		query = `
-			SELECT ` + txSelectCols + `
-			FROM raw_txs
-			WHERE chain_id = ?
-			ORDER BY block_number DESC, transaction_index DESC
-			LIMIT ? OFFSET ?
-		`
-		args = []interface{}{chainID, fetchLimit, offset}
+	if query == "" {
+		query, args = txPageQuery(chainID, cursor, fetchLimit, offset)
 	}
 
 	rows, err := s.conn.Query(ctx, query, args...)
@@ -535,6 +519,38 @@ func (s *Server) attachTransfers(ctx context.Context, chainID uint32, txs []Tran
 	return details
 }
 
+// txPageQuery builds the newest-first page query on raw_txs. The subquery finds
+// the page's lowest block from block_number alone, so the wide columns (input
+// above all) are read only for the page's own blocks. The cursor block is also
+// bounded on its own, because ClickHouse does not use the primary key for the
+// tuple comparison and would read everything newer than the cursor.
+func txPageQuery(chainID uint32, cursor *Cursor, fetchLimit, offset int) (string, []interface{}) {
+	where := "chain_id = ?"
+	whereArgs := []interface{}{chainID}
+	if cursor != nil && cursor.HasTxIndex {
+		where += " AND block_number <= ? AND (block_number, transaction_index) < (?, ?)"
+		whereArgs = append(whereArgs, cursor.BlockNumber, cursor.BlockNumber, cursor.TxIndex)
+		offset = 0
+	}
+	query := `
+		SELECT ` + txSelectCols + `
+		FROM raw_txs
+		WHERE ` + where + ` AND block_number >= (
+			SELECT min(block_number) FROM (
+				SELECT block_number FROM raw_txs
+				WHERE ` + where + `
+				ORDER BY block_number DESC
+				LIMIT ?
+			)
+		)
+		ORDER BY block_number DESC, transaction_index DESC
+		LIMIT ? OFFSET ?
+	`
+	args := append([]interface{}{}, whereArgs...)
+	args = append(args, whereArgs...)
+	return query, append(args, fetchLimit+offset, fetchLimit, offset)
+}
+
 // txBatchKeys builds the SQL literal lists for a page of transactions. Hashes
 // come from the database as validated hex and block numbers are integers, so
 // inlining them is safe and lets ClickHouse use the primary key directly.
@@ -660,8 +676,9 @@ func (s *Server) handleAddressTxs(w http.ResponseWriter, r *http.Request) {
 	args := []interface{}{chainID, addrHex}
 	queryOffset := offset
 	if cursor != nil && cursor.HasTxIndex {
-		where += " AND (block_number, transaction_index) < (?, ?)"
-		args = append(args, cursor.BlockNumber, cursor.TxIndex)
+		// The primary key is not used for the tuple, so bound the block on its own.
+		where += " AND block_number <= ? AND (block_number, transaction_index) < (?, ?)"
+		args = append(args, cursor.BlockNumber, cursor.BlockNumber, cursor.TxIndex)
 		queryOffset = 0
 	}
 	query := `
@@ -770,12 +787,13 @@ func getTraceCursor(r *http.Request) *traceCursor {
 	return c
 }
 
-// condition returns the WHERE fragment selecting rows after the cursor.
+// condition returns the WHERE fragment selecting rows after the cursor. The
+// primary key is not used for the tuple, so the block is bounded on its own.
 func (c *traceCursor) condition() (string, []interface{}) {
 	if !c.HasTrace {
-		return "(block_number, transaction_index) < (?, ?)", []interface{}{c.Block, c.TxIndex}
+		return "block_number <= ? AND (block_number, transaction_index) < (?, ?)", []interface{}{c.Block, c.Block, c.TxIndex}
 	}
-	return "(block_number, transaction_index, trace_address) < (?, ?, ?)", []interface{}{c.Block, c.TxIndex, c.Trace}
+	return "block_number <= ? AND (block_number, transaction_index, trace_address) < (?, ?, ?)", []interface{}{c.Block, c.Block, c.TxIndex, c.Trace}
 }
 
 func (c traceCursor) String() string {
