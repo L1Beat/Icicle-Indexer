@@ -25,7 +25,7 @@ type Transaction struct {
 	To               *string   `json:"to" example:"0x123..."`               // null for contract creation
 	Value            string    `json:"value" example:"1000000000000000000"` // wei
 	GasLimit         uint32    `json:"gas_limit" example:"21000"`
-	GasPrice         uint64    `json:"gas_price" example:"25000000000"`
+	GasPrice         uint64    `json:"gas_price" example:"25000000000"` // wei per gas actually charged (receipt effectiveGasPrice)
 	GasUsed          uint32    `json:"gas_used" example:"21000"`
 	Success          bool      `json:"success" example:"true"`
 	Type             uint8     `json:"type" example:"2"`
@@ -141,6 +141,51 @@ func (s *Server) scanTx(sc scanner) (Transaction, uint64, error) {
 	return tx, inputLen, nil
 }
 
+// The time range raw_tx_gas_prices covers: from Helicon, when the price a
+// type-2+ transaction pays stopped following from the block header, to the
+// ingest fix that stores the receipt's price. Rounded out to whole days.
+var (
+	chargedPricesFrom = time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)
+	chargedPricesTo   = time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+)
+
+// applyChargedGasPrices replaces the stored gas price of transactions that are
+// known to have paid less (see raw_tx_gas_prices). It is one primary-key read,
+// and no query at all when the page has no transaction that can be affected.
+func (s *Server) applyChargedGasPrices(ctx context.Context, chainID uint32, txs []Transaction) error {
+	index := map[string]int{}
+	var affected []Transaction
+	for i, tx := range txs {
+		if tx.Type >= 2 && !tx.BlockTime.Before(chargedPricesFrom) && tx.BlockTime.Before(chargedPricesTo) {
+			index[tx.Hash] = i
+			affected = append(affected, tx)
+		}
+	}
+	if len(affected) == 0 {
+		return nil
+	}
+	hashList, blockList, _, _ := txBatchKeys(affected)
+	rows, err := s.conn.Query(ctx, `
+		SELECT hash, gas_price
+		FROM raw_tx_gas_prices
+		WHERE chain_id = ? AND block_number IN (`+blockList+`) AND hash IN (`+hashList+`)`, chainID)
+	if err != nil {
+		return fmt.Errorf("charged gas prices: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hash [32]byte
+		var price uint64
+		if err := rows.Scan(&hash, &price); err != nil {
+			return fmt.Errorf("charged gas prices: %w", err)
+		}
+		if i, ok := index["0x"+hex.EncodeToString(hash[:])]; ok {
+			txs[i].GasPrice = price
+		}
+	}
+	return rows.Err()
+}
+
 // wantsTransfers reports whether ?include= lists "transfers".
 func wantsTransfers(r *http.Request) bool {
 	for _, part := range strings.Split(r.URL.Query().Get("include"), ",") {
@@ -243,6 +288,10 @@ func (s *Server) handleListTxs(w http.ResponseWriter, r *http.Request) {
 
 	txs, hasMore := trimResults(txs, limit)
 	inputLens = inputLens[:len(txs)]
+	if err := s.applyChargedGasPrices(ctx, chainID, txs); err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
 
 	meta := &Meta{Limit: limit, Offset: offset, HasMore: hasMore}
 	if hasMore && len(txs) > 0 {
@@ -554,7 +603,12 @@ func (s *Server) handleGetTx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	details := s.attachTransfers(ctx, chainID, []Transaction{tx})
+	txs := []Transaction{tx}
+	if err := s.applyChargedGasPrices(ctx, chainID, txs); err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
+	details := s.attachTransfers(ctx, chainID, txs)
 	detail := details[0]
 	detail.Intent = s.intentFor(&detail.Transaction, &detail, inputLen > 0, "")
 
@@ -646,6 +700,10 @@ func (s *Server) handleAddressTxs(w http.ResponseWriter, r *http.Request) {
 
 	txs, hasMore := trimResults(txs, limit)
 	inputLens = inputLens[:len(txs)]
+	if err := s.applyChargedGasPrices(ctx, chainID, txs); err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
 
 	meta := &Meta{Limit: limit, Offset: offset, HasMore: hasMore}
 	if hasMore && len(txs) > 0 {

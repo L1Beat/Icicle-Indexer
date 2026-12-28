@@ -8172,6 +8172,7 @@ const docTemplate = `{
                     "example": 21000
                 },
                 "gas_price": {
+                    "description": "wei per gas actually charged (receipt effectiveGasPrice)",
                     "type": "integer",
                     "example": 25000000000
                 },
@@ -8268,6 +8269,7 @@ const docTemplate = `{
                     "example": 21000
                 },
                 "gas_price": {
+                    "description": "wei per gas actually charged (receipt effectiveGasPrice)",
                     "type": "integer",
                     "example": 25000000000
                 },

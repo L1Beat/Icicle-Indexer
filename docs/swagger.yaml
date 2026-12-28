@@ -2684,6 +2684,7 @@ definitions:
         example: 21000
         type: integer
       gas_price:
+        description: wei per gas actually charged (receipt effectiveGasPrice)
         example: 25000000000
         type: integer
       gas_used:
@@ -2748,6 +2749,7 @@ definitions:
         example: 21000
         type: integer
       gas_price:
+        description: wei per gas actually charged (receipt effectiveGasPrice)
         example: 25000000000
         type: integer
       gas_used:

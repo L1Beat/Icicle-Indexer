@@ -128,7 +128,8 @@ ORDER BY (chain_id, block_number, address);
 
 -- Charged gas prices for rows whose raw_txs.gas_price is wrong: indexed between
 -- Helicon (2026-09-22) and the switch to the receipt's effectiveGasPrice. Filled
--- by gas-price-backfill, read by the fee metrics and the balance recompute.
+-- by gas-price-backfill, read by the fee metrics, the balance recompute and the
+-- transaction endpoints (which only look in chargedPricesFrom..To, handlers_txs.go).
 -- raw_txs is not updated in place because that rewrites its hash projection.
 CREATE TABLE IF NOT EXISTS raw_tx_gas_prices (
     chain_id UInt32,
