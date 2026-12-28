@@ -3644,6 +3644,7 @@
             "type": "integer"
           },
           "gas_price": {
+            "description": "wei per gas actually charged (receipt effectiveGasPrice)",
             "example": 25000000000,
             "type": "integer"
           },
@@ -3744,6 +3745,7 @@
             "type": "integer"
           },
           "gas_price": {
+            "description": "wei per gas actually charged (receipt effectiveGasPrice)",
             "example": 25000000000,
             "type": "integer"
           },

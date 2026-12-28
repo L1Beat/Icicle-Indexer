@@ -99,7 +99,7 @@ func txRow(hash byte, from, to [20]byte, value int64, sig string, inputLen uint6
 		selector = s[:]
 	}
 	return []interface{}{
-		uint32(43114), [32]byte{hash}, uint32(12345678), time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC), uint16(0),
+		uint32(43114), [32]byte{hash}, uint32(12345678), time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), uint16(0),
 		from, to[:], *big.NewInt(value), uint32(21000), uint64(25000000000), uint32(21000), true, uint8(2),
 		selector, inputLen,
 	}
