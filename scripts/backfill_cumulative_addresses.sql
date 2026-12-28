@@ -7,8 +7,8 @@
 -- It (1) creates the first-seen registry, (2) populates it from all raw_traces
 -- history, (3) recomputes the full cumulative_addresses series for every
 -- granularity (overwriting the old overcounted rows via ReplacingMergeTree), and
--- (4) parks the watermarks at the latest backfilled period so the indexer only
--- maintains forward when it restarts.
+-- (4) parks the watermarks just before the latest backfilled period so the
+-- indexer redoes that one and then maintains forward.
 
 -- 1. Registry table (idempotent; matches indexer_tables.sql).
 CREATE TABLE IF NOT EXISTS evm_address_first_seen (
@@ -79,10 +79,12 @@ FROM (
 )
 ORDER BY period;
 
--- 4. Park watermarks at the latest backfilled period per granularity so the
---    restarted indexer maintains forward instead of re-walking history.
+-- 4. Park watermarks at the period BEFORE the latest backfilled one, so the
+--    restarted indexer redoes that one. It was still open when the backfill ran,
+--    and skipping it leaves every later value too low.
 INSERT INTO indexer_watermarks (chain_id, indexer_name, granularity, last_period, last_block_num)
-SELECT 43114, 'evm_metrics/cumulative_addresses', granularity, max(period), 0
+SELECT 43114, 'evm_metrics/cumulative_addresses', granularity,
+       arraySort(groupUniqArray(period))[-2], 0
 FROM metrics
 WHERE chain_id = 43114 AND metric_name = 'cumulative_addresses'
 GROUP BY granularity;
