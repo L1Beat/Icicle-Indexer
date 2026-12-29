@@ -26,6 +26,10 @@ type JSONBlock struct {
 	ParentID     ids.ID
 	Timestamp    time.Time
 	Transactions []JSONTx
+
+	// How a pre-Banff block affects the chain's clock, see clockChange.
+	proposedClock time.Time
+	rejectsClock  bool
 }
 
 // NormalizedTx represents a normalized P-chain transaction for storage

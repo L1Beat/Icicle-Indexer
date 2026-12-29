@@ -1,33 +1,20 @@
--- One-time correction of block_time for P-Chain transactions from before Banff
--- (18 October 2022, last block 2716218). Those blocks carry no time and the indexer
--- stored a guess: 2020-09-21 plus 2 seconds per block, up to two years too early.
--- The chain kept its own clock, moved by AdvanceTime transactions, so each row gets
--- the time of the last one at or below its block. Block 1 is the first of them.
+-- One-time cleanup of guessed times on P-Chain data from before Banff (18 October
+-- 2022, last block 2716218). Those blocks carry no time and the indexer stored a
+-- guess: 2020-09-21 plus 2 seconds per block, up to two years too early.
 --
--- block_time is the version column of p_chain_txs, which ClickHouse can't update.
--- So the rows are written again with the right time, then the guessed ones are
--- deleted, and only where the corrected row exists. subnet_chains needs nothing:
--- the validator cycle rebuilds it from p_chain_txs every hour.
+-- First run: icicle pchain-refetch --from 1 --to 2716218
+-- It stores the same transactions again with the chain's own time, read from the
+-- node. (Not possible in SQL alone: whether an AdvanceTime proposal was committed
+-- is only in the blocks.) block_time is the version column of p_chain_txs, which
+-- ClickHouse can't update, so the guessed rows stay until this script deletes
+-- them, and only where the refetched row exists.
 --
--- The indexer can keep running. Safe to run again: it only touches guessed times.
+-- Then it corrects the copies of those times in p_chain_tx_fees and subnets.
+-- subnet_chains needs nothing: the validator cycle rebuilds it every hour.
+--
+-- The indexer can keep running. Safe to run again.
 -- Run with: sed '/^ *--/d' this_file | docker exec -i icicle-clickhouse
 --   clickhouse-client --user default --password "$CLICKHOUSE_PASSWORD" --multiquery
-
-INSERT INTO p_chain_txs (tx_id, tx_type, block_number, block_time, p_chain_id, tx_data)
-SELECT t.tx_id, t.tx_type, t.block_number, toDateTime64(a.chain_time, 3, 'UTC'), t.p_chain_id, t.tx_data
-FROM (
-    SELECT tx_id, tx_type, block_number, p_chain_id, tx_data
-    FROM p_chain_txs
-    WHERE p_chain_id = 0 AND block_number <= 2716218
-      AND block_time = toDateTime64('2020-09-21 00:00:00', 3, 'UTC') + toIntervalSecond(block_number * 2)
-) AS t
-ASOF INNER JOIN (
-    SELECT p_chain_id, block_number, toUInt32OrZero(toString(tx_data.time)) AS chain_time
-    FROM p_chain_txs
-    WHERE p_chain_id = 0 AND block_number <= 2716218 AND tx_type = 'AdvanceTime'
-) AS a ON t.p_chain_id = a.p_chain_id AND t.block_number >= a.block_number
-WHERE a.chain_time > 0
-SETTINGS max_execution_time = 7200, max_threads = 8, max_memory_usage = 20000000000;
 
 DELETE FROM p_chain_txs
 WHERE p_chain_id = 0 AND block_number <= 2716218
@@ -36,6 +23,14 @@ WHERE p_chain_id = 0 AND block_number <= 2716218
     SELECT tx_id FROM p_chain_txs
     WHERE p_chain_id = 0 AND block_number <= 2716218
       AND block_time != toDateTime64('2020-09-21 00:00:00', 3, 'UTC') + toIntervalSecond(block_number * 2));
+
+INSERT INTO p_chain_tx_fees (p_chain_id, block_number, block_time, tx_id, tx_type, fee, backfilled)
+SELECT f.p_chain_id, f.block_number, t.block_time, f.tx_id, f.tx_type, f.fee, 1
+FROM (SELECT * FROM p_chain_tx_fees FINAL WHERE p_chain_id = 0 AND block_number <= 2716218) AS f
+INNER JOIN (
+    SELECT tx_id, block_time FROM p_chain_txs FINAL WHERE p_chain_id = 0 AND block_number <= 2716218
+) AS t ON f.tx_id = t.tx_id
+WHERE f.block_time != t.block_time;
 
 INSERT INTO subnets (subnet_id, created_block, created_time, subnet_type, chain_id, converted_block, converted_time,
     validator_manager_address, validator_manager_owner, p_chain_id, last_updated)

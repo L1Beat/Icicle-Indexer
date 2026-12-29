@@ -513,44 +513,49 @@ func (te *timestampExtractor) ApricotAtomicBlock(b *block.ApricotAtomicBlock) er
 // AdvanceTimeTx (block 1).
 var mainnetGenesisTime = time.Unix(1599696000, 0).UTC()
 
-// ownTimestamp returns the time a block states itself: its header time since
-// Banff, or the time it moves the chain's clock to with an AdvanceTimeTx. It is
-// zero for every other pre-Banff block.
-func ownTimestamp(blk block.Block) (time.Time, error) {
+// headerTime returns the time in a block's header, zero before Banff.
+func headerTime(blk block.Block) (time.Time, error) {
 	extractor := &timestampExtractor{}
 	if err := blk.Visit(extractor); err != nil {
 		return time.Time{}, fmt.Errorf("failed to extract timestamp: %w", err)
 	}
-	if !extractor.timestamp.IsZero() {
-		return extractor.timestamp, nil
+	return extractor.timestamp, nil
+}
+
+// clockChange tells how a pre-Banff block affects the chain's clock. proposed is
+// the time an AdvanceTimeTx wants to set, which only happens when the next block
+// commits it. rejects is true for an abort block, which drops the proposal of
+// the block before it.
+func clockChange(blk block.Block) (proposed time.Time, rejects bool) {
+	if _, ok := blk.(*block.ApricotAbortBlock); ok {
+		return time.Time{}, true
 	}
 	for _, tx := range blk.Txs() {
 		if tx == nil {
 			continue
 		}
 		if advance, ok := tx.Unsigned.(*txs.AdvanceTimeTx); ok {
-			return advance.Timestamp(), nil
+			return advance.Timestamp(), false
 		}
 	}
-	return time.Time{}, nil
+	return time.Time{}, false
 }
 
-// chainTimeAt returns the P-Chain's clock at a pre-Banff height: the time set by
-// the last AdvanceTimeTx at or below it. It fails instead of guessing when a
-// block can't be read, because a skipped block could hold that transaction.
-func (f *Fetcher) chainTimeAt(height uint64) (time.Time, error) {
-	for h := height; h > 0; h-- {
-		blk, err := f.fetchRawBlock(h)
+// chainTimeAt returns the P-Chain's clock at a pre-Banff height: the last time
+// that was proposed below it and committed. rejects tells whether the block at
+// that height is an abort block. It fails instead of guessing when a block can't
+// be read, because that block could be the one that moved the clock.
+func (f *Fetcher) chainTimeAt(height uint64, rejects bool) (time.Time, error) {
+	for h := height; h > 1; h-- {
+		blk, err := f.fetchRawBlock(h - 1)
 		if err != nil {
 			return time.Time{}, err
 		}
-		t, err := ownTimestamp(blk)
-		if err != nil {
-			return time.Time{}, err
+		proposed, abort := clockChange(blk)
+		if !proposed.IsZero() && !rejects {
+			return proposed, nil
 		}
-		if !t.IsZero() {
-			return t, nil
-		}
+		rejects = abort
 	}
 	return mainnetGenesisTime, nil
 }
@@ -579,33 +584,39 @@ func (f *Fetcher) fetchRawBlock(height uint64) (block.Block, error) {
 // fillChainTimes gives blocks without a time of their own the chain's clock at
 // that point. Blocks must be consecutive and in ascending order.
 func (f *Fetcher) fillChainTimes(blocks []*JSONBlock) error {
-	var clock time.Time
+	var clock, proposed time.Time
 	for _, b := range blocks {
-		if b.Timestamp.IsZero() {
-			if clock.IsZero() {
-				var err error
-				if clock, err = f.chainTimeAt(b.Height); err != nil {
-					return fmt.Errorf("failed to find the chain time at block %d: %w", b.Height, err)
-				}
-			}
-			b.Timestamp = clock
-			for i := range b.Transactions {
-				b.Transactions[i].BlockTime = clock
+		if !proposed.IsZero() && !b.rejectsClock {
+			clock = proposed
+		}
+		proposed = b.proposedClock
+		if !b.Timestamp.IsZero() { // Banff
+			clock = b.Timestamp
+			continue
+		}
+		if clock.IsZero() {
+			var err error
+			if clock, err = f.chainTimeAt(b.Height, b.rejectsClock); err != nil {
+				return fmt.Errorf("failed to find the chain time at block %d: %w", b.Height, err)
 			}
 		}
-		clock = b.Timestamp
+		b.Timestamp = clock
+		for i := range b.Transactions {
+			b.Transactions[i].BlockTime = clock
+		}
 	}
 	return nil
 }
 
 // normalizeBlock converts a platform block to normalized structure
 func (f *Fetcher) normalizeBlock(blk block.Block) (*NormalizedBlock, error) {
-	blockTime, err := ownTimestamp(blk)
+	blockTime, err := headerTime(blk)
 	if err != nil {
 		return nil, err
 	}
 	if blockTime.IsZero() {
-		if blockTime, err = f.chainTimeAt(blk.Height()); err != nil {
+		_, rejects := clockChange(blk)
+		if blockTime, err = f.chainTimeAt(blk.Height(), rejects); err != nil {
 			return nil, fmt.Errorf("failed to find the chain time at block %d: %w", blk.Height(), err)
 		}
 	}
@@ -770,7 +781,7 @@ func (f *Fetcher) normalizeTx(tx *txs.Tx, blockHeight uint64, blockTime time.Tim
 // normalizeBlockToJSON converts a platform block to JSON-based structure. The
 // time stays zero for a pre-Banff block without one, see fillChainTimes.
 func (f *Fetcher) normalizeBlockToJSON(blk block.Block) (*JSONBlock, error) {
-	blockTime, err := ownTimestamp(blk)
+	blockTime, err := headerTime(blk)
 	if err != nil {
 		return nil, err
 	}
@@ -781,6 +792,9 @@ func (f *Fetcher) normalizeBlockToJSON(blk block.Block) (*JSONBlock, error) {
 		ParentID:     blk.Parent(),
 		Timestamp:    blockTime,
 		Transactions: make([]JSONTx, 0, len(blk.Txs())),
+	}
+	if blockTime.IsZero() {
+		jsonBlock.proposedClock, jsonBlock.rejectsClock = clockChange(blk)
 	}
 
 	// Parse each transaction
