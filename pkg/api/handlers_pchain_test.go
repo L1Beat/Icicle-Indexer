@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"testing"
 	"time"
@@ -143,7 +144,7 @@ func TestHandleGetPChainTx_Success(t *testing.T) {
 func TestHandleGetPChainTx_NotFound(t *testing.T) {
 	mock := &MockConn{
 		QueryRowFunc: func(ctx context.Context, query string, args ...interface{}) driver.Row {
-			return &MockRow{err: ErrMockDB}
+			return &MockRow{err: sql.ErrNoRows}
 		},
 	}
 
@@ -151,6 +152,19 @@ func TestHandleGetPChainTx_NotFound(t *testing.T) {
 	w := MakeRequest(t, server, "GET", "/api/v1/data/pchain/txs/nonexistent")
 
 	AssertErrorResponse(t, w, http.StatusNotFound, ErrNotFound)
+}
+
+func TestHandleGetPChainTx_DBError(t *testing.T) {
+	mock := &MockConn{
+		QueryRowFunc: func(ctx context.Context, query string, args ...interface{}) driver.Row {
+			return &MockRow{err: ErrMockDB}
+		},
+	}
+
+	server := NewTestServer(mock)
+	w := MakeRequest(t, server, "GET", "/api/v1/data/pchain/txs/tx123")
+
+	AssertErrorResponse(t, w, http.StatusInternalServerError, ErrInternalError)
 }
 
 func TestHandlePChainTxTypes_Success(t *testing.T) {

@@ -1,10 +1,15 @@
 package api
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
 )
 
 // PChainTx represents a P-Chain transaction
@@ -14,6 +19,17 @@ type PChainTx struct {
 	BlockNumber uint64                 `json:"block_number" example:"12345678"`
 	BlockTime   time.Time              `json:"block_time"`
 	TxData      map[string]interface{} `json:"tx_data"`
+}
+
+// withFlatJSON is for queries that return a whole JSON column. ClickHouse moves
+// paths past the column's limits into shared data, which clickhouse-go cannot
+// decode in the default format: it loses its place in the stream and fails with
+// "unexpected packet" (ClickHouse/clickhouse-go#2114). The flattened format has
+// no shared data.
+func withFlatJSON(ctx context.Context) context.Context {
+	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"output_format_native_use_flattened_dynamic_and_json_serialization": 1,
+	}))
 }
 
 // handleListPChainTxs returns a paginated list of P-Chain transactions
@@ -134,7 +150,7 @@ func (s *Server) handleListPChainTxs(w http.ResponseWriter, r *http.Request) {
 		args = append(whereArgs, fetchLimit, offset)
 	}
 
-	rows, err := s.conn.Query(ctx, query, args...)
+	rows, err := s.conn.Query(withFlatJSON(ctx), query, args...)
 	if err != nil {
 		writeInternalError(w, err.Error())
 		return
@@ -219,15 +235,19 @@ func (s *Server) handleGetPChainTx(w http.ResponseWriter, r *http.Request) {
 	txID := r.PathValue("txId")
 
 	var tx PChainTx
-	err := s.conn.QueryRow(ctx, `
+	err := s.conn.QueryRow(withFlatJSON(ctx), `
 		SELECT tx_id, tx_type, block_number, block_time, tx_data
 		FROM p_chain_txs FINAL
 		WHERE tx_id = ?
 		LIMIT 1
 	`, txID).Scan(&tx.TxID, &tx.TxType, &tx.BlockNumber, &tx.BlockTime, &tx.TxData)
 
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		writeNotFoundError(w, "Transaction")
+		return
+	}
+	if err != nil {
+		writeInternalError(w, err.Error())
 		return
 	}
 
