@@ -480,119 +480,134 @@ func (te *timestampExtractor) BanffStandardBlock(b *block.BanffStandardBlock) er
 }
 
 func (te *timestampExtractor) ApricotAbortBlock(b *block.ApricotAbortBlock) error {
-	// Apricot blocks store timestamps differently - mark for parent timestamp lookup
+	// Pre-Banff blocks carry no time, see chainTimeAt
 	te.timestamp = time.Time{}
 	return nil
 }
 
 func (te *timestampExtractor) ApricotCommitBlock(b *block.ApricotCommitBlock) error {
-	// Apricot blocks store timestamps differently - mark for parent timestamp lookup
+	// Pre-Banff blocks carry no time, see chainTimeAt
 	te.timestamp = time.Time{}
 	return nil
 }
 
 func (te *timestampExtractor) ApricotProposalBlock(b *block.ApricotProposalBlock) error {
-	// Apricot blocks store timestamps differently - mark for parent timestamp lookup
+	// Pre-Banff blocks carry no time, see chainTimeAt
 	te.timestamp = time.Time{}
 	return nil
 }
 
 func (te *timestampExtractor) ApricotStandardBlock(b *block.ApricotStandardBlock) error {
-	// Apricot blocks store timestamps differently - mark for parent timestamp lookup
+	// Pre-Banff blocks carry no time, see chainTimeAt
 	te.timestamp = time.Time{}
 	return nil
 }
 
 func (te *timestampExtractor) ApricotAtomicBlock(b *block.ApricotAtomicBlock) error {
-	// Apricot blocks store timestamps differently - mark for parent timestamp lookup
+	// Pre-Banff blocks carry no time, see chainTimeAt
 	te.timestamp = time.Time{}
 	return nil
 }
 
-// findTimestampForApricotBlock searches backwards to find the most recent AdvanceTimeTx
-// that established the chain timestamp for this block
-func (f *Fetcher) findTimestampForApricotBlock(currentHeight uint64) (time.Time, error) {
-	// Search backwards up to 100 blocks or until we find an AdvanceTimeTx
-	// AdvanceTimeTx typically appear every few blocks in Apricot era
-	maxLookback := uint64(100)
-	startHeight := uint64(0)
-	if currentHeight > maxLookback {
-		startHeight = currentHeight - maxLookback
+// mainnetGenesisTime is where the P-Chain's clock stood before the first
+// AdvanceTimeTx (block 1).
+var mainnetGenesisTime = time.Unix(1599696000, 0).UTC()
+
+// ownTimestamp returns the time a block states itself: its header time since
+// Banff, or the time it moves the chain's clock to with an AdvanceTimeTx. It is
+// zero for every other pre-Banff block.
+func ownTimestamp(blk block.Block) (time.Time, error) {
+	extractor := &timestampExtractor{}
+	if err := blk.Visit(extractor); err != nil {
+		return time.Time{}, fmt.Errorf("failed to extract timestamp: %w", err)
 	}
-
-	for height := currentHeight; height >= startHeight && height > 0; height-- {
-		blockBytes, err := f.client.GetBlockByHeight(context.Background(), height)
-		if err != nil {
-			continue // Skip errors and keep searching
-		}
-
-		blk, err := block.Parse(block.Codec, blockBytes)
-		if err != nil {
+	if !extractor.timestamp.IsZero() {
+		return extractor.timestamp, nil
+	}
+	for _, tx := range blk.Txs() {
+		if tx == nil {
 			continue
 		}
-
-		// Check all transactions in this block for AdvanceTimeTx
-		for _, tx := range blk.Txs() {
-			if tx.Unsigned == nil {
-				continue
-			}
-			if advTimeTx, ok := tx.Unsigned.(*txs.AdvanceTimeTx); ok {
-				return advTimeTx.Timestamp(), nil
-			}
+		if advance, ok := tx.Unsigned.(*txs.AdvanceTimeTx); ok {
+			return advance.Timestamp(), nil
 		}
 	}
+	return time.Time{}, nil
+}
 
-	// If no AdvanceTimeTx found in lookback window, estimate based on height
-	mainnetLaunch := time.Date(2020, 9, 21, 0, 0, 0, 0, time.UTC)
-	estimatedSeconds := int64(currentHeight) * 2
-	return mainnetLaunch.Add(time.Duration(estimatedSeconds) * time.Second), nil
+// chainTimeAt returns the P-Chain's clock at a pre-Banff height: the time set by
+// the last AdvanceTimeTx at or below it. It fails instead of guessing when a
+// block can't be read, because a skipped block could hold that transaction.
+func (f *Fetcher) chainTimeAt(height uint64) (time.Time, error) {
+	for h := height; h > 0; h-- {
+		blk, err := f.fetchRawBlock(h)
+		if err != nil {
+			return time.Time{}, err
+		}
+		t, err := ownTimestamp(blk)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if !t.IsZero() {
+			return t, nil
+		}
+	}
+	return mainnetGenesisTime, nil
+}
+
+// fetchRawBlock fetches and parses one block, with retries.
+func (f *Fetcher) fetchRawBlock(height uint64) (block.Block, error) {
+	var lastErr error
+	for attempt := 0; attempt <= f.maxRetries; attempt++ {
+		if attempt > 0 {
+			time.Sleep(min(f.retryDelay*time.Duration(1<<uint(attempt-1)), 10*time.Second))
+		}
+		blockBytes, err := f.client.GetBlockByHeight(context.Background(), height)
+		if err != nil {
+			lastErr = fmt.Errorf("GetBlockByHeight failed: %w", err)
+			continue
+		}
+		blk, err := block.Parse(block.Codec, blockBytes)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse block %d: %w", height, err)
+		}
+		return blk, nil
+	}
+	return nil, fmt.Errorf("failed to fetch block %d after %d retries: %w", height, f.maxRetries, lastErr)
+}
+
+// fillChainTimes gives blocks without a time of their own the chain's clock at
+// that point. Blocks must be consecutive and in ascending order.
+func (f *Fetcher) fillChainTimes(blocks []*JSONBlock) error {
+	var clock time.Time
+	for _, b := range blocks {
+		if b.Timestamp.IsZero() {
+			if clock.IsZero() {
+				var err error
+				if clock, err = f.chainTimeAt(b.Height); err != nil {
+					return fmt.Errorf("failed to find the chain time at block %d: %w", b.Height, err)
+				}
+			}
+			b.Timestamp = clock
+			for i := range b.Transactions {
+				b.Transactions[i].BlockTime = clock
+			}
+		}
+		clock = b.Timestamp
+	}
+	return nil
 }
 
 // normalizeBlock converts a platform block to normalized structure
 func (f *Fetcher) normalizeBlock(blk block.Block) (*NormalizedBlock, error) {
-	// Extract timestamp using visitor pattern
-	extractor := &timestampExtractor{}
-	if err := blk.Visit(extractor); err != nil {
-		return nil, fmt.Errorf("failed to extract timestamp: %w", err)
+	blockTime, err := ownTimestamp(blk)
+	if err != nil {
+		return nil, err
 	}
-	blockTime := extractor.timestamp
-
-	// Debug logging for specific block
-	if blk.Height() == 1570934 {
-		slog.Debug("Block 1570934 details", "block_type", fmt.Sprintf("%T", blk))
-		slog.Debug("Block 1570934 timestamp", "timestamp", blockTime, "is_zero", blockTime.IsZero())
-	}
-
-	// For Apricot blocks (pre-Banff), find exact timestamp from AdvanceTimeTx
-	// The P-Chain maintains a chain-level timestamp that's updated via AdvanceTimeTx
 	if blockTime.IsZero() {
-		// First check if this block itself contains an AdvanceTimeTx
-		for _, tx := range blk.Txs() {
-			if tx.Unsigned == nil {
-				continue
-			}
-			if advTimeTx, ok := tx.Unsigned.(*txs.AdvanceTimeTx); ok {
-				blockTime = advTimeTx.Timestamp()
-				if blk.Height() == 1570934 {
-					slog.Debug("Block 1570934 found AdvanceTimeTx", "timestamp", blockTime)
-				}
-				break
-			}
+		if blockTime, err = f.chainTimeAt(blk.Height()); err != nil {
+			return nil, fmt.Errorf("failed to find the chain time at block %d: %w", blk.Height(), err)
 		}
-
-		// If not found, search backwards for the most recent AdvanceTimeTx
-		if blockTime.IsZero() && blk.Height() > 0 {
-			var err error
-			blockTime, err = f.findTimestampForApricotBlock(blk.Height())
-			if err != nil {
-				return nil, fmt.Errorf("failed to find timestamp for Apricot block: %w", err)
-			}
-			if blk.Height() == 1570934 {
-				slog.Debug("Block 1570934 timestamp from backward search", "timestamp", blockTime)
-			}
-		}
-	} else if blk.Height() == 1570934 {
-		slog.Debug("Block 1570934 using Banff timestamp", "timestamp", blockTime)
 	}
 
 	normalized := &NormalizedBlock{
@@ -752,22 +767,12 @@ func (f *Fetcher) normalizeTx(tx *txs.Tx, blockHeight uint64, blockTime time.Tim
 	return normalized, nil
 }
 
-// normalizeBlockToJSON converts a platform block to JSON-based structure
+// normalizeBlockToJSON converts a platform block to JSON-based structure. The
+// time stays zero for a pre-Banff block without one, see fillChainTimes.
 func (f *Fetcher) normalizeBlockToJSON(blk block.Block) (*JSONBlock, error) {
-	// Extract timestamp using visitor pattern
-	extractor := &timestampExtractor{}
-	if err := blk.Visit(extractor); err != nil {
-		return nil, fmt.Errorf("failed to extract timestamp: %w", err)
-	}
-	blockTime := extractor.timestamp
-
-	// Estimate timestamp for old Apricot blocks
-	// Note: Apricot blocks use AdvanceTimeTx for timestamps, which requires complex tracking
-	// For simplicity, we estimate based on block height (~2 sec/block average)
-	if blockTime.IsZero() && blk.Height() > 0 {
-		mainnetLaunch := time.Date(2020, 9, 21, 0, 0, 0, 0, time.UTC)
-		estimatedSeconds := int64(blk.Height()) * 2
-		blockTime = mainnetLaunch.Add(time.Duration(estimatedSeconds) * time.Second)
+	blockTime, err := ownTimestamp(blk)
+	if err != nil {
+		return nil, err
 	}
 
 	jsonBlock := &JSONBlock{
@@ -815,6 +820,17 @@ func (f *Fetcher) normalizeTxToJSON(tx *txs.Tx, blockHeight uint64, blockTime ti
 
 // FetchBlockRangeJSON fetches a range of blocks and returns them as JSON blocks
 func (f *Fetcher) FetchBlockRangeJSON(from, to int64) ([]*JSONBlock, error) {
+	blocks, err := f.fetchBlockRangeJSON(from, to)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.fillChainTimes(blocks); err != nil {
+		return nil, err
+	}
+	return blocks, nil
+}
+
+func (f *Fetcher) fetchBlockRangeJSON(from, to int64) ([]*JSONBlock, error) {
 	if from > to {
 		return nil, fmt.Errorf("invalid range: from (%d) > to (%d)", from, to)
 	}

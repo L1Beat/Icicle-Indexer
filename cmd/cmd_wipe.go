@@ -95,7 +95,6 @@ func wipePChainTables(conn driver.Conn, all bool) error {
 		if err := conn.Exec(ctx, "TRUNCATE TABLE IF EXISTS p_chain_tx_fees"); err != nil {
 			fmt.Printf("  Note: %s (may not exist)\n", err)
 		}
-		fmt.Println("After the resync, run scripts/backfill_pchain_tx_fees.sql to correct the times of old P-chain fees")
 
 		// Reset P-chain sync watermark (p_chain_id = 0 for mainnet)
 		fmt.Println("Resetting P-chain sync watermark...")
