@@ -3,8 +3,10 @@
 -- transactions, so nothing falls between the two. Safe to run again, and the
 -- indexer can keep running: a row written twice collapses into one.
 --
--- Before Banff (October 2022) blocks carry no time, and p_chain_txs holds an
--- estimate (2020-09-21 plus 2 seconds per block) that is up to two years off.
+-- Before Banff (October 2022) blocks carry no time, and p_chain_txs used to hold an
+-- estimate (2020-09-21 plus 2 seconds per block) that is up to two years off. The
+-- indexer no longer guesses, sql/oneoff/fix_pchain_block_times_2026-12-30.sql fixed
+-- the stored rows, and this correction only matters for a table without that fix.
 -- The chain's clock was set by AdvanceTime transactions, so those rows take the
 -- time of the last one. Before the first one the clock stood at genesis.
 INSERT INTO p_chain_tx_fees (p_chain_id, block_number, block_time, tx_id, tx_type, fee, backfilled)

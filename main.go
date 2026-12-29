@@ -280,6 +280,25 @@ func main() {
 	validatorBackfillCmd.Flags().String("interval", "month", "Sample interval: day, week, or month")
 	validatorBackfillCmd.Flags().Int("concurrency", 2, "Parallel getValidatorsAt calls (keep low - deep history is expensive for the node)")
 
+	pchainRefetchCmd := &cobra.Command{
+		Use:   "pchain-refetch",
+		Short: "Read P-Chain blocks from the node again and store their transactions again (idempotent)",
+		Run: func(command *cobra.Command, args []string) {
+			var opts cmd.PChainRefetchOptions
+			opts.From, _ = command.Flags().GetUint64("from")
+			opts.To, _ = command.Flags().GetUint64("to")
+			opts.RPC, _ = command.Flags().GetString("rpc")
+			opts.Step, _ = command.Flags().GetUint64("step")
+			opts.Concurrency, _ = command.Flags().GetInt("concurrency")
+			cmd.RunPChainRefetch(ctx, opts)
+		},
+	}
+	pchainRefetchCmd.Flags().Uint64("from", 1, "First block")
+	pchainRefetchCmd.Flags().Uint64("to", 0, "Last block")
+	pchainRefetchCmd.Flags().String("rpc", "", "Node base URL (default: from config.yaml)")
+	pchainRefetchCmd.Flags().Uint64("step", 5000, "Blocks per fetch and insert")
+	pchainRefetchCmd.Flags().Int("concurrency", 8, "Parallel block requests (the node also serves the live indexer)")
+
 	lendingRebackfillCmd := &cobra.Command{
 		Use:   "lending-rebackfill",
 		Short: "Re-read one protocol's past daily lending market snapshots and overwrite them (idempotent)",
@@ -467,6 +486,7 @@ func main() {
 		replayCmd,
 		fixturesCmd,
 		validatorBackfillCmd,
+		pchainRefetchCmd,
 		lendingRebackfillCmd,
 		&cobra.Command{
 			Use:   "cache",

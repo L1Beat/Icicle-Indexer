@@ -273,10 +273,9 @@ ORDER BY (p_chain_id, tx_id);
 -- fee = AVAX in - AVAX out - AVAX staked - AVAX moved into L1 validator balances.
 -- That last part is not burned by the transaction: validators use it up over
 -- time, which l1_fee_stats and /metrics/fees track.
--- Filled by the view below. scripts/backfill_pchain_tx_fees.sql fills history
--- and corrects block_time for pre-Banff blocks, whose time in p_chain_txs is
--- only an estimate, so run it again after a resync from genesis. Rows from the
--- script have backfilled = 1 and win over the view's when a block is inserted again.
+-- Filled by the view below, history by scripts/backfill_pchain_tx_fees.sql. Rows
+-- from the script have backfilled = 1 and win over the view's when a block is
+-- inserted again.
 CREATE TABLE IF NOT EXISTS p_chain_tx_fees (
     p_chain_id UInt32,
     block_number UInt64,
