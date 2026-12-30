@@ -118,7 +118,10 @@ func (s *Server) handleListPChainTxs(w http.ResponseWriter, r *http.Request) {
 	// a full sort. Materializing the tx_data JSON column for all rows during that
 	// sort exceeds the query memory limit on a multi-million-row table. So first
 	// pick the page's tx_ids with a cheap sort that never reads tx_data, then
-	// fetch full rows (incl. tx_data) for just those ids.
+	// fetch full rows (incl. tx_data) for just those ids. The PREWHERE matters:
+	// with FINAL, ClickHouse does not move the condition there itself, and then
+	// decodes tx_data for thousands of rows around each id, up to the memory limit.
+	// It is safe because tx_id is part of the sorting key.
 	var query string
 	var args []interface{}
 
@@ -126,7 +129,7 @@ func (s *Server) handleListPChainTxs(w http.ResponseWriter, r *http.Request) {
 		query = fmt.Sprintf(`
 			SELECT tx_id, tx_type, block_number, block_time, tx_data
 			FROM p_chain_txs FINAL
-			WHERE tx_id IN (
+			PREWHERE tx_id IN (
 				SELECT tx_id FROM p_chain_txs FINAL
 				%s
 				ORDER BY block_number DESC, tx_id
@@ -139,7 +142,7 @@ func (s *Server) handleListPChainTxs(w http.ResponseWriter, r *http.Request) {
 		query = fmt.Sprintf(`
 			SELECT tx_id, tx_type, block_number, block_time, tx_data
 			FROM p_chain_txs FINAL
-			WHERE tx_id IN (
+			PREWHERE tx_id IN (
 				SELECT tx_id FROM p_chain_txs FINAL
 				%s
 				ORDER BY block_number DESC, tx_id
@@ -238,7 +241,7 @@ func (s *Server) handleGetPChainTx(w http.ResponseWriter, r *http.Request) {
 	err := s.conn.QueryRow(withFlatJSON(ctx), `
 		SELECT tx_id, tx_type, block_number, block_time, tx_data
 		FROM p_chain_txs FINAL
-		WHERE tx_id = ?
+		PREWHERE tx_id = ?
 		LIMIT 1
 	`, txID).Scan(&tx.TxID, &tx.TxType, &tx.BlockNumber, &tx.BlockTime, &tx.TxData)
 
