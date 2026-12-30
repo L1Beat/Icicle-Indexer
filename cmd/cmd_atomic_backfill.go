@@ -291,11 +291,18 @@ func readNativeBalancesWatermark(ctx context.Context, conn driver.Conn) (uint64,
 }
 
 func applyAtomic(ctx context.Context, conn driver.Conn, opts AtomicBackfillOptions) error {
-	_, decoded, found, err := loadBackfillState(ctx, conn, atomicStateKey(decodePhase, opts))
-	if err != nil {
-		return err
+	// Balances need only the transfers, which the older "decode" phase stored too.
+	var decoded uint32
+	for _, phase := range []string{decodePhase, "decode"} {
+		_, next, found, err := loadBackfillState(ctx, conn, atomicStateKey(phase, opts))
+		if err != nil {
+			return err
+		}
+		if found {
+			decoded = max(decoded, next)
+		}
 	}
-	if !found || decoded < opts.To {
+	if decoded < opts.To {
 		return fmt.Errorf("decode phase for %d-%d is not complete (at %d), run it first", opts.From, opts.To, decoded)
 	}
 	wm, err := readNativeBalancesWatermark(ctx, conn)

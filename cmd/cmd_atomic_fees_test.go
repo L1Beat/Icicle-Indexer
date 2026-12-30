@@ -53,6 +53,11 @@ func TestAtomicFeesAgainstClickHouse(t *testing.T) {
 	}
 	// A range finished before fees were stored must still get them.
 	require.NoError(t, saveBackfillState(ctx, conn, "atomic-decode:43114:0-103000000", 103_000_000, 103_000_000))
+	// Its transfers are enough for the balance phase, which stops later, at the
+	// native_balances watermark. The EVM indexer creates that table.
+	require.NoError(t, conn.Exec(ctx, `CREATE TABLE indexer_watermarks (chain_id UInt32, indexer_name String, last_block_num UInt64) ENGINE = ReplacingMergeTree ORDER BY (chain_id, indexer_name)`))
+	require.ErrorContains(t, applyAtomic(ctx, conn, AtomicBackfillOptions{To: 103_000_000}), "native_balances watermark")
+	require.ErrorContains(t, applyAtomic(ctx, conn, AtomicBackfillOptions{To: 103_000_001}), "decode phase")
 	for _, to := range []uint32{103_000_000, 103_000_001} { // a new range decodes again
 		require.NoError(t, decodeAtomic(ctx, conn, AtomicBackfillOptions{To: to, DecodeStep: 50_000_000}))
 		type row struct {
