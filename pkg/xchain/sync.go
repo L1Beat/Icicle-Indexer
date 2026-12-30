@@ -141,6 +141,10 @@ func Backfill(ctx context.Context, conn driver.Conn, c *Client, stateFile string
 		if stored == 0 {
 			slog.Warn("x-chain-backfill: the table has none of the saved progress, starting over", "state", stateFile)
 			st = backfillState{}
+			// Saved before any new row, or the next run would trust the old file.
+			if err := saveState(stateFile, st); err != nil {
+				return err
+			}
 		}
 	}
 	if st.Done {

@@ -140,6 +140,12 @@ func TestSyncAndBackfill(t *testing.T) {
 	for i := range 3 { // the second run has nothing left to do, the third starts over
 		if i == 2 {
 			require.NoError(t, conn.Exec(ctx, "TRUNCATE TABLE x_chain_tx_fees"))
+			failPage.Store(true) // stops before the first insert
+			require.Error(t, Backfill(ctx, conn, c, state))
+			failPage.Store(false)
+			b, err := os.ReadFile(state)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"token":"","vertices":0,"txs":0,"done":false}`, string(b))
 		}
 		require.NoError(t, Backfill(ctx, conn, c, state))
 		require.Equal(t, sums{2, 14, 0}, stored("block_number = 0"))
