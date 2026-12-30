@@ -97,7 +97,10 @@ func TestBurnedSeriesAgainstClickHouse(t *testing.T) {
 		`INSERT INTO l1_validator_balance_txs (validation_id, tx_id, tx_type, subnet_id, node_id, block_time, amount) VALUES
 			('both', 'a', 'RegisterL1Validator', 's1', 'n1', '2026-11-28 23:59:50', 10240),
 			('only', 'b', 'ConvertSubnetToL1', 's2', 'n2', '2026-11-29 05:00:00', 512000)`,
-		`INSERT INTO l1_validator_state (validation_id, subnet_id, node_id) VALUES ('only', 's2', 'n2')`,
+		// Primary Network validators are in this table too. They do not pay the fee.
+		`INSERT INTO l1_validator_state (validation_id, subnet_id, node_id, active, start_time, balance) VALUES
+			('only', 's2', 'n2', false, '2026-11-29 05:00:00', 0),
+			('primary', '11111111111111111111111111111111LpoYY', 'n4', true, '2026-11-01 00:00:00', 0)`,
 		`INSERT INTO p_chain_txs (tx_id, tx_type, block_number, block_time, tx_data) VALUES
 			('t', 'IncreaseL1ValidatorBalance', 5, '2026-12-01 10:00:00', '{"validationID":"both","balance":15360}'),
 			('t', 'IncreaseL1ValidatorBalance', 5, '2026-12-01 10:00:00', '{"validationID":"both","balance":15360}'),
