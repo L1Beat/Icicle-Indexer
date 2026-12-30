@@ -5,6 +5,7 @@ import (
 	"icicle/pkg/cache"
 	"icicle/pkg/chwrapper"
 	"icicle/pkg/registrysyncer"
+	"icicle/pkg/xchain"
 	"log"
 	"log/slog"
 	"sync"
@@ -110,6 +111,15 @@ func RunIngest(ctx context.Context, fast bool, rpcCache bool) {
 		}(syncer, cfg.ChainID, cfg.Name)
 
 		slog.Info("Started syncer", "chain_id", cfg.ChainID, "chain_name", cfg.Name, "vm", cfg.VM)
+	}
+
+	// X-Chain fees, from the node that serves the P-Chain.
+	if url := primaryNodeURL(configs); url != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			xchain.Sync(ctx, conn, xchain.NewClient(url))
+		}()
 	}
 
 	// Wait for shutdown signal

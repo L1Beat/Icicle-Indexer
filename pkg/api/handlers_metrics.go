@@ -825,7 +825,7 @@ func (s *Server) handleFeeBurn(w http.ResponseWriter, r *http.Request) {
 const cChainID uint32 = 43114
 
 // BurnedByChain holds the all-time burn per Avalanche chain, nAVAX strings.
-// A nil pointer means that chain is not indexed yet (render as null).
+// XChain is nil (null) until its fees are stored.
 type BurnedByChain struct {
 	PChain *string `json:"p_chain"`
 	XChain *string `json:"x_chain"`
@@ -837,6 +837,7 @@ type BurnedByChain struct {
 type BurnedBySource struct {
 	CChainTxFees           string `json:"c_chain_tx_fees" example:"5240644480070622"`
 	CChainImportExportFees string `json:"c_chain_import_export_fees" example:"500000000000"`
+	XChainTxFees           string `json:"x_chain_tx_fees" example:"4600000000000"`
 	PChainTxFees           string `json:"p_chain_tx_fees" example:"789085028792"`
 	L1ValidatorFees        string `json:"l1_validator_fees" example:"20437305768278"`
 }
@@ -851,9 +852,9 @@ type NetworkBurnedTotal struct {
 }
 
 // handleNetworkBurnedTotal returns the network-wide all-time AVAX burned, split
-// by chain. The X-Chain is not indexed, so it is null and not in the total.
+// by chain and by source.
 // @Summary Get network total AVAX burned
-// @Description All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain is not indexed: it is null and not in the total.
+// @Description All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain figure is its transaction fees, null until they are stored.
 // @Tags Metrics - Fees
 // @Produce json
 // @Success 200 {object} Response{data=NetworkBurnedTotal}
@@ -887,6 +888,11 @@ func (s *Server) handleNetworkBurnedTotal(w http.ResponseWriter, r *http.Request
 		writeInternalError(w, err.Error())
 		return
 	}
+	var xFees uint64
+	if err := s.conn.QueryRow(ctx, `SELECT sum(fee) FROM x_chain_tx_fees FINAL`).Scan(&xFees); err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
 	l1Fees, err := s.l1ValidatorFeesBurned(ctx)
 	if err != nil {
 		writeInternalError(w, err.Error())
@@ -895,17 +901,23 @@ func (s *Server) handleNetworkBurnedTotal(w http.ResponseWriter, r *http.Request
 
 	cStr := strconv.FormatUint(cTotal+atomicFees, 10)
 	pStr := strconv.FormatUint(txFees+l1Fees, 10)
+	var xStr *string
+	if xFees > 0 {
+		v := strconv.FormatUint(xFees, 10)
+		xStr = &v
+	}
 	resp := NetworkBurnedTotal{
 		Unit:        "nAVAX",
-		TotalBurned: strconv.FormatUint(cTotal+atomicFees+txFees+l1Fees, 10),
+		TotalBurned: strconv.FormatUint(cTotal+atomicFees+xFees+txFees+l1Fees, 10),
 		ByChain: BurnedByChain{
 			PChain: &pStr,
-			XChain: nil, // not indexed
+			XChain: xStr,
 			CChain: &cStr,
 		},
 		BySource: BurnedBySource{
 			CChainTxFees:           strconv.FormatUint(cTotal, 10),
 			CChainImportExportFees: strconv.FormatUint(atomicFees, 10),
+			XChainTxFees:           strconv.FormatUint(xFees, 10),
 			PChainTxFees:           strconv.FormatUint(txFees, 10),
 			L1ValidatorFees:        strconv.FormatUint(l1Fees, 10),
 		},

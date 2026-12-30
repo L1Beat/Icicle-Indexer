@@ -18,3 +18,4 @@ Makefile
 
 # Personal files, never commit (public repo)
 Claude outputs/
+x-chain-backfill.json*

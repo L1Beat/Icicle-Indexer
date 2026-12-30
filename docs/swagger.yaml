@@ -356,6 +356,9 @@ definitions:
       p_chain_tx_fees:
         example: "789085028792"
         type: string
+      x_chain_tx_fees:
+        example: "4600000000000"
+        type: string
     type: object
   api.ChainInfo:
     properties:
@@ -4580,11 +4583,11 @@ paths:
       - Metrics - Bridges
   /api/v1/metrics/burned/total:
     get:
-      description: 'All-time AVAX burned across Avalanche, split P/X/C. Amounts are
+      description: All-time AVAX burned across Avalanche, split P/X/C. Amounts are
         nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus
         L1 validator fees. The C-Chain figure is its EVM transaction fees plus the
-        fees of imports and exports to other chains. The X-Chain is not indexed: it
-        is null and not in the total.'
+        fees of imports and exports to other chains. The X-Chain figure is its transaction
+        fees, null until they are stored.
       produces:
       - application/json
       responses:
