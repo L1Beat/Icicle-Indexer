@@ -109,22 +109,31 @@ func TestBurnedSeriesAgainstClickHouse(t *testing.T) {
 		get("/api/v1/metrics/burned/timeseries?"+query, &s)
 		require.Equal(t, "2026-12-01", s.Through)
 		for _, p := range s.Series {
-			b := p.BySource
-			out = append(out, fmt.Sprint(p.Period.Format(time.DateOnly), " ", p.TotalBurned, " = ", b.CChainTxFees, " ", b.CChainImportExportFees, " ", b.XChainTxFees, " ", b.PChainTxFees, " ", b.L1ValidatorFees))
+			b, x := p.BySource, "null"
+			if b.XChainTxFees != nil {
+				x = *b.XChainTxFees
+			}
+			out = append(out, fmt.Sprint(p.Period.Format(time.DateOnly), " ", p.TotalBurned, " = ", b.CChainTxFees, " ", b.CChainImportExportFees, " ", x, " ", b.PChainTxFees, " ", b.L1ValidatorFees))
 		}
 		return out
 	}
+	// Not all X-Chain history yet: null, and the day with only an X-Chain fee is left out.
+	require.Equal(t, []string{"2026-11-28 6130 = 1000 10 null 0 5120", "2026-11-29 58320 = 2000 0 null 0 56320", "2026-12-01 8150 = 3000 0 null 30 5120"}, series(""))
+
+	require.NoError(t, conn.Exec(ctx, `INSERT INTO x_chain_tx_fees (tx_id, block_time, fee) VALUES ('first', '2020-09-22 02:09:05', 1)`))
+	server.burnCache = newTTLCache(time.Hour)
 	days := []string{
+		"2020-09-22 1 = 0 0 1 0 0",
 		"2026-11-28 6130 = 1000 10 0 0 5120",
 		"2026-11-29 58320 = 2000 0 0 0 56320", // 10 s + 100 s
 		"2026-11-30 20 = 0 0 20 0 0",
 		"2026-12-01 8150 = 3000 0 0 30 5120",
 	}
 	require.Equal(t, days, series(""))
-	require.Equal(t, days[2:], series("limit=2"))
-	require.Equal(t, days[1:3], series("from=2026-11-29&to=2026-11-30"))
-	require.Equal(t, []string{"2026-11-22 6130 = 1000 10 0 0 5120", "2026-11-29 66490 = 5000 0 20 30 61440"}, series("granularity=week"))
-	require.Equal(t, []string{"2026-11-01 64470 = 3000 10 20 0 61440", "2026-12-01 8150 = 3000 0 0 30 5120"}, series("granularity=month"))
+	require.Equal(t, days[3:], series("limit=2"))
+	require.Equal(t, days[2:4], series("from=2026-11-29&to=2026-11-30"))
+	require.Equal(t, []string{"2026-11-22 6130 = 1000 10 0 0 5120", "2026-11-29 66490 = 5000 0 20 30 61440"}, series("granularity=week&limit=2"))
+	require.Equal(t, []string{"2026-11-01 64470 = 3000 10 20 0 61440", "2026-12-01 8150 = 3000 0 0 30 5120"}, series("granularity=month&limit=2"))
 
 	var daily []DailyFeeBurn
 	get("/api/v1/metrics/fees/daily", &daily)

@@ -38,10 +38,16 @@ type dayBurn struct {
 	Burned [burnSources]uint64
 }
 
+type dailyBurnResult struct {
+	days   []dayBurn
+	xFirst time.Time
+}
+
 // dailyBurn returns every day with a burn, oldest first, through the last day
 // the C-Chain metric covers. The other sources already have part of the days
-// after it, which would show as a drop.
-func (s *Server) dailyBurn(ctx context.Context) ([]dayBurn, error) {
+// after it, which would show as a drop. xFirst is the first day with X-Chain
+// fees, see xChainFees.
+func (s *Server) dailyBurn(ctx context.Context) (days []dayBurn, xFirst time.Time, err error) {
 	v, err := s.burnCache.get(ctx, "daily", func(ctx context.Context) (interface{}, error) {
 		rows, err := s.conn.Query(ctx, `
 			SELECT toDateTime(toStartOfDay(period), 'UTC') AS day, toUInt8(?) AS source, sum(value) AS burned
@@ -69,7 +75,7 @@ func (s *Server) dailyBurn(ctx context.Context) ([]dayBurn, error) {
 			}
 			byDay[day].Burned[source] += burned
 		}
-		var last time.Time
+		var last, xFirst time.Time
 		for rows.Next() {
 			var day time.Time
 			var source uint8
@@ -79,6 +85,9 @@ func (s *Server) dailyBurn(ctx context.Context) ([]dayBurn, error) {
 			}
 			day = day.UTC()
 			add(day, int(source), burned)
+			if source == burnXTx && (xFirst.IsZero() || day.Before(xFirst)) {
+				xFirst = day
+			}
 			if source == burnCTx && day.After(last) {
 				last = day
 			}
@@ -93,19 +102,24 @@ func (s *Server) dailyBurn(ctx context.Context) ([]dayBurn, error) {
 		for _, span := range spans {
 			span.eachDay(func(day time.Time, seconds uint64) { add(day, burnL1Validators, seconds*l1FeeRate) })
 		}
+		complete := !xFirst.IsZero() && xChainFees(xFirst, 0) != nil
 		days := []dayBurn{}
 		for day, b := range byDay {
-			if !day.After(last) {
+			if !complete {
+				b.Burned[burnXTx] = 0
+			}
+			if !day.After(last) && b.Burned != [burnSources]uint64{} {
 				days = append(days, *b)
 			}
 		}
 		slices.SortFunc(days, func(a, b dayBurn) int { return a.Day.Compare(b.Day) })
-		return days, nil
+		return dailyBurnResult{days, xFirst}, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return v.([]dayBurn), nil
+	res := v.(dailyBurnResult)
+	return res.days, res.xFirst, nil
 }
 
 // burnPeriodStart returns the start of the day, week (Sunday, like the other
@@ -122,7 +136,7 @@ func burnPeriodStart(day time.Time, granularity string) time.Time {
 
 // handleBurnedSeries returns all AVAX burned on Avalanche per period.
 // @Summary Get network AVAX burned over time
-// @Description All AVAX burned across Avalanche per day, week or month, split by source like /metrics/burned/total: C-Chain transactions, C-Chain imports and exports, X-Chain transactions, P-Chain transactions and L1 validator fees. Amounts are nAVAX (1 nAVAX = 1e9 wei). Days are UTC, weeks start on Sunday. The series ends with the last complete day (through), so the latest week or month can be partial and the all-time total is slightly higher than the sum. Oldest first, periods without a burn are omitted. Cached for 5 minutes.
+// @Description All AVAX burned across Avalanche per day, week or month, split by source like /metrics/burned/total: C-Chain transactions, C-Chain imports and exports, X-Chain transactions, P-Chain transactions and L1 validator fees. Amounts are nAVAX (1 nAVAX = 1e9 wei). Days are UTC, weeks start on Sunday. The series ends with the last complete day (through), so the latest week or month can be partial and the all-time total is slightly higher than the sum. X-Chain fees are null and not in the totals until their whole history is stored. Oldest first, periods without a burn are omitted. Cached for 5 minutes.
 // @Tags Metrics - Fees
 // @Produce json
 // @Param granularity query string false "day, week, or month" default(day)
@@ -157,7 +171,7 @@ func (s *Server) handleBurnedSeries(w http.ResponseWriter, r *http.Request) {
 		limit, _ = getPaginationWithCap(r, 5000)
 	}
 
-	days, err := s.dailyBurn(r.Context())
+	days, xFirst, err := s.dailyBurn(r.Context())
 	if err != nil {
 		writeInternalError(w, err.Error())
 		return
@@ -193,7 +207,7 @@ func (s *Server) handleBurnedSeries(w http.ResponseWriter, r *http.Request) {
 			BySource: BurnedBySource{
 				CChainTxFees:           str(burnCTx),
 				CChainImportExportFees: str(burnCAtomic),
-				XChainTxFees:           str(burnXTx),
+				XChainTxFees:           xChainFees(xFirst, p.Burned[burnXTx]),
 				PChainTxFees:           str(burnPTx),
 				L1ValidatorFees:        str(burnL1Validators),
 			},

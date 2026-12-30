@@ -357,6 +357,7 @@ definitions:
         example: "789085028792"
         type: string
       x_chain_tx_fees:
+        description: null like x_chain
         example: "4600000000000"
         type: string
     type: object
@@ -4616,6 +4617,7 @@ paths:
         Amounts are nAVAX (1 nAVAX = 1e9 wei). Days are UTC, weeks start on Sunday.
         The series ends with the last complete day (through), so the latest week or
         month can be partial and the all-time total is slightly higher than the sum.
+        X-Chain fees are null and not in the totals until their whole history is stored.
         Oldest first, periods without a burn are omitted. Cached for 5 minutes.'
       parameters:
       - default: day
@@ -4665,7 +4667,7 @@ paths:
         nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus
         L1 validator fees. The C-Chain figure is its EVM transaction fees plus the
         fees of imports and exports to other chains. The X-Chain figure is its transaction
-        fees, null until they are stored.
+        fees, null until its whole history is stored.
       produces:
       - application/json
       responses:

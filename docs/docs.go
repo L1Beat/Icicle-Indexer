@@ -2360,7 +2360,7 @@ const docTemplate = `{
         },
         "/api/v1/metrics/burned/timeseries": {
             "get": {
-                "description": "All AVAX burned across Avalanche per day, week or month, split by source like /metrics/burned/total: C-Chain transactions, C-Chain imports and exports, X-Chain transactions, P-Chain transactions and L1 validator fees. Amounts are nAVAX (1 nAVAX = 1e9 wei). Days are UTC, weeks start on Sunday. The series ends with the last complete day (through), so the latest week or month can be partial and the all-time total is slightly higher than the sum. Oldest first, periods without a burn are omitted. Cached for 5 minutes.",
+                "description": "All AVAX burned across Avalanche per day, week or month, split by source like /metrics/burned/total: C-Chain transactions, C-Chain imports and exports, X-Chain transactions, P-Chain transactions and L1 validator fees. Amounts are nAVAX (1 nAVAX = 1e9 wei). Days are UTC, weeks start on Sunday. The series ends with the last complete day (through), so the latest week or month can be partial and the all-time total is slightly higher than the sum. X-Chain fees are null and not in the totals until their whole history is stored. Oldest first, periods without a burn are omitted. Cached for 5 minutes.",
                 "produces": [
                     "application/json"
                 ],
@@ -2432,7 +2432,7 @@ const docTemplate = `{
         },
         "/api/v1/metrics/burned/total": {
             "get": {
-                "description": "All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain figure is its transaction fees, null until they are stored.",
+                "description": "All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain figure is its transaction fees, null until its whole history is stored.",
                 "produces": [
                     "application/json"
                 ],
@@ -5016,6 +5016,7 @@ const docTemplate = `{
                     "example": "789085028792"
                 },
                 "x_chain_tx_fees": {
+                    "description": "null like x_chain",
                     "type": "string",
                     "example": "4600000000000"
                 }

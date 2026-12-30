@@ -134,17 +134,22 @@ func TestPChainFeesAgainstClickHouse(t *testing.T) {
 	require.Equal(t, fmt.Sprint(total+5632), *net.ByChain.PChain)
 	require.Equal(t, "9000340", *net.ByChain.CChain)
 	require.Nil(t, net.ByChain.XChain)
-	require.Equal(t, BurnedBySource{CChainTxFees: "9000000", CChainImportExportFees: "340", XChainTxFees: "0", PChainTxFees: fmt.Sprint(total), L1ValidatorFees: "5632"}, net.BySource)
+	require.Equal(t, BurnedBySource{CChainTxFees: "9000000", CChainImportExportFees: "340", PChainTxFees: fmt.Sprint(total), L1ValidatorFees: "5632"}, net.BySource)
 	require.Equal(t, fmt.Sprint(total+5632+9000340), net.TotalBurned)
 
 	// The same transaction from two vertices counts once.
-	require.NoError(t, conn.Exec(ctx, `INSERT INTO x_chain_tx_fees (block_number, tx_id, fee) VALUES (9, 'x', 1000), (0, 'old', 70)`))
-	require.NoError(t, conn.Exec(ctx, `INSERT INTO x_chain_tx_fees (block_number, tx_id, fee) VALUES (0, 'old', 70)`))
+	require.NoError(t, conn.Exec(ctx, `INSERT INTO x_chain_tx_fees (block_number, tx_id, block_time, fee) VALUES (9, 'x', '2026-01-01 00:00:00', 1000), (0, 'old', '2023-01-01 00:00:00', 70)`))
+	require.NoError(t, conn.Exec(ctx, `INSERT INTO x_chain_tx_fees (block_number, tx_id, block_time, fee) VALUES (0, 'old', '2023-01-01 00:00:00', 70)`))
 	net = NetworkBurnedTotal{}
 	get("/api/v1/metrics/burned/total", &net)
-	require.Equal(t, "1070", *net.ByChain.XChain)
-	require.Equal(t, "1070", net.BySource.XChainTxFees)
-	require.Equal(t, fmt.Sprint(total+5632+9000340+1070), net.TotalBurned)
+	require.Nil(t, net.ByChain.XChain, "the history is incomplete")
+	require.Equal(t, fmt.Sprint(total+5632+9000340), net.TotalBurned)
+	require.NoError(t, conn.Exec(ctx, `INSERT INTO x_chain_tx_fees (tx_id, block_time, fee) VALUES ('first', '2020-09-22 02:09:05', 5)`))
+	net = NetworkBurnedTotal{}
+	get("/api/v1/metrics/burned/total", &net)
+	require.Equal(t, "1075", *net.ByChain.XChain)
+	require.Equal(t, "1075", *net.BySource.XChainTxFees)
+	require.Equal(t, fmt.Sprint(total+5632+9000340+1075), net.TotalBurned)
 
 	for _, g := range []string{"hour", "day", "week", "month"} {
 		var burn PChainFeeBurnResponse
