@@ -360,6 +360,33 @@ definitions:
         example: "4600000000000"
         type: string
     type: object
+  api.BurnedPoint:
+    properties:
+      by_source:
+        $ref: '#/definitions/api.BurnedBySource'
+      period:
+        type: string
+      total_burned:
+        example: "1218473025519"
+        type: string
+    type: object
+  api.BurnedSeries:
+    properties:
+      granularity:
+        example: day
+        type: string
+      series:
+        items:
+          $ref: '#/definitions/api.BurnedPoint'
+        type: array
+      through:
+        description: Last day included
+        example: "2026-12-29"
+        type: string
+      unit:
+        example: nAVAX
+        type: string
+    type: object
   api.ChainInfo:
     properties:
       active_validators:
@@ -4581,6 +4608,57 @@ paths:
       summary: Largest C-Chain bridge transfers
       tags:
       - Metrics - Bridges
+  /api/v1/metrics/burned/timeseries:
+    get:
+      description: 'All AVAX burned across Avalanche per day, week or month, split
+        by source like /metrics/burned/total: C-Chain transactions, C-Chain imports
+        and exports, X-Chain transactions, P-Chain transactions and L1 validator fees.
+        Amounts are nAVAX (1 nAVAX = 1e9 wei). Days are UTC, weeks start on Sunday.
+        The series ends with the last complete day (through), so the latest week or
+        month can be partial and the all-time total is slightly higher than the sum.
+        Oldest first, periods without a burn are omitted. Cached for 5 minutes.'
+      parameters:
+      - default: day
+        description: day, week, or month
+        in: query
+        name: granularity
+        type: string
+      - description: First period start (date, RFC3339, or unix timestamp)
+        in: query
+        name: from
+        type: string
+      - description: Last period start (date, RFC3339, or unix timestamp)
+        in: query
+        name: to
+        type: string
+      - default: 100
+        description: Number of latest periods (max 5000)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/api.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/api.BurnedSeries'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/api.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.ErrorResponse'
+      summary: Get network AVAX burned over time
+      tags:
+      - Metrics - Fees
   /api/v1/metrics/burned/total:
     get:
       description: All-time AVAX burned across Avalanche, split P/X/C. Amounts are
@@ -4943,8 +5021,9 @@ paths:
       - Metrics - Fees
   /api/v1/metrics/fees/daily:
     get:
-      description: Get daily L1 validation fee burn computed from validator active
-        periods (512 nAVAX/sec per validator). Omit subnet_id for network-wide totals.
+      description: 'Get daily L1 validation fee burn computed from each validator''s
+        deposits, top-ups and removal: 512 nAVAX/sec while it has balance. Omit subnet_id
+        for network-wide totals.'
       parameters:
       - description: Subnet ID (omit for all L1s)
         in: query

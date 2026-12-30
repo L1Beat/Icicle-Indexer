@@ -112,7 +112,8 @@ func TestPChainFeesAgainstClickHouse(t *testing.T) {
 	require.NoError(t, conn.Exec(ctx, sql))
 	require.Equal(t, want, fees(conn), "backfill into an empty table")
 
-	require.NoError(t, conn.Exec(ctx, `INSERT INTO l1_fee_stats (subnet_id, total_fees_paid, p_chain_id) VALUES ('a', 5000, 0), ('b', 700, 0)`))
+	// One validator active for 11 seconds: 5632 nAVAX.
+	require.NoError(t, conn.Exec(ctx, `INSERT INTO l1_validator_history (validation_id, subnet_id, node_id, created_time, initial_balance) VALUES ('v', 'a', 'n', '2026-12-28 23:59:50', 5700)`))
 	// The EVM indexer creates this one.
 	require.NoError(t, conn.Exec(ctx, `CREATE TABLE metrics (chain_id UInt32, metric_name LowCardinality(String), granularity LowCardinality(String),
 		period DateTime64(3, 'UTC'), value UInt64, computed_at DateTime64(3, 'UTC') DEFAULT now64(3))
@@ -130,11 +131,11 @@ func TestPChainFeesAgainstClickHouse(t *testing.T) {
 	}
 	var net NetworkBurnedTotal
 	get("/api/v1/metrics/burned/total", &net)
-	require.Equal(t, fmt.Sprint(total+5700), *net.ByChain.PChain)
+	require.Equal(t, fmt.Sprint(total+5632), *net.ByChain.PChain)
 	require.Equal(t, "9000340", *net.ByChain.CChain)
 	require.Nil(t, net.ByChain.XChain)
-	require.Equal(t, BurnedBySource{CChainTxFees: "9000000", CChainImportExportFees: "340", XChainTxFees: "0", PChainTxFees: fmt.Sprint(total), L1ValidatorFees: "5700"}, net.BySource)
-	require.Equal(t, fmt.Sprint(total+5700+9000340), net.TotalBurned)
+	require.Equal(t, BurnedBySource{CChainTxFees: "9000000", CChainImportExportFees: "340", XChainTxFees: "0", PChainTxFees: fmt.Sprint(total), L1ValidatorFees: "5632"}, net.BySource)
+	require.Equal(t, fmt.Sprint(total+5632+9000340), net.TotalBurned)
 
 	// The same transaction from two vertices counts once.
 	require.NoError(t, conn.Exec(ctx, `INSERT INTO x_chain_tx_fees (block_number, tx_id, fee) VALUES (9, 'x', 1000), (0, 'old', 70)`))
@@ -143,7 +144,7 @@ func TestPChainFeesAgainstClickHouse(t *testing.T) {
 	get("/api/v1/metrics/burned/total", &net)
 	require.Equal(t, "1070", *net.ByChain.XChain)
 	require.Equal(t, "1070", net.BySource.XChainTxFees)
-	require.Equal(t, fmt.Sprint(total+5700+9000340+1070), net.TotalBurned)
+	require.Equal(t, fmt.Sprint(total+5632+9000340+1070), net.TotalBurned)
 
 	for _, g := range []string{"hour", "day", "week", "month"} {
 		var burn PChainFeeBurnResponse

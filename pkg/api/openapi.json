@@ -9563,7 +9563,7 @@
     },
     "/api/v1/metrics/fees/daily": {
       "get": {
-        "description": "Get daily L1 validation fee burn computed from validator active periods (512 nAVAX/sec per validator). Omit subnet_id for network-wide totals.",
+        "description": "Get daily L1 validation fee burn computed from each validator's deposits, top-ups and removal: 512 nAVAX/sec while it has balance. Omit subnet_id for network-wide totals.",
         "parameters": [
           {
             "description": "Subnet ID (omit for all L1s)",

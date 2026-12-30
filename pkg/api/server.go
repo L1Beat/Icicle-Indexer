@@ -89,6 +89,7 @@ type Server struct {
 	wsHub       *WSHub
 	enrichment  *enrichState
 	stablecoins *stablecoinCache
+	burnCache   *ttlCache
 	evmChains   *indexedChains
 }
 
@@ -120,6 +121,7 @@ func NewServer(conn driver.Conn, cfg Config) *Server {
 		wsHub:       NewWSHub(conn, cfg.WebSocket, nil),
 		enrichment:  newEnrichState(),
 		stablecoins: newStablecoinCache(time.Minute),
+		burnCache:   newTTLCache(5 * time.Minute),
 	}
 	s.evmChains = newIndexedChains(s.syncedEVMChains)
 	s.wsHub.clientIP = s.rateLimiter.ClientIP
@@ -267,6 +269,7 @@ func (s *Server) registerRoutes(cfg Config) {
 	s.router.HandleFunc("GET /api/v1/metrics/evm/{chainId}/fees/burned", s.requireIndexedChain(s.handleFeeBurn))
 	s.router.HandleFunc("GET /api/v1/metrics/pchain/fees/burned", s.handlePChainFeeBurn)
 	s.router.HandleFunc("GET /api/v1/metrics/burned/total", s.handleNetworkBurnedTotal)
+	s.router.HandleFunc("GET /api/v1/metrics/burned/timeseries", s.handleBurnedSeries)
 
 	// Indexer Status
 	s.router.HandleFunc("GET /api/v1/metrics/indexer/status", s.handleIndexerStatus)
