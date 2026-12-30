@@ -51,6 +51,8 @@ func TestAtomicFeesAgainstClickHouse(t *testing.T) {
 		require.NoError(t, conn.Exec(ctx, `INSERT INTO raw_blocks (chain_id, block_number, block_time, block_extra_data, ext_data_hash) VALUES (43114, ?, ?, unhex(?), unhex(?))`,
 			b.block, b.time, hex.EncodeToString(ext), hex.EncodeToString(hash[:])))
 	}
+	// A range finished before fees were stored must still get them.
+	require.NoError(t, saveBackfillState(ctx, conn, "atomic-decode:43114:0-103000000", 103_000_000, 103_000_000))
 	for _, to := range []uint32{103_000_000, 103_000_001} { // a new range decodes again
 		require.NoError(t, decodeAtomic(ctx, conn, AtomicBackfillOptions{To: to, DecodeStep: 50_000_000}))
 		type row struct {

@@ -71,12 +71,16 @@ func RunAtomicBackfill(ctx context.Context, opts AtomicBackfillOptions) {
 	}
 }
 
+// decodePhase names the decode phase's saved progress. Progress saved as
+// "decode" is from before fees were stored: those ranges must decode again.
+const decodePhase = "decode-fees"
+
 func atomicStateKey(phase string, opts AtomicBackfillOptions) string {
 	return fmt.Sprintf("atomic-%s:%d:%d-%d", phase, evmsyncer.CChainID, opts.From, opts.To)
 }
 
 func decodeAtomic(ctx context.Context, conn driver.Conn, opts AtomicBackfillOptions) error {
-	key := atomicStateKey("decode", opts)
+	key := atomicStateKey(decodePhase, opts)
 	_, next, found, err := loadBackfillState(ctx, conn, key)
 	if err != nil {
 		return err
@@ -287,7 +291,7 @@ func readNativeBalancesWatermark(ctx context.Context, conn driver.Conn) (uint64,
 }
 
 func applyAtomic(ctx context.Context, conn driver.Conn, opts AtomicBackfillOptions) error {
-	_, decoded, found, err := loadBackfillState(ctx, conn, atomicStateKey("decode", opts))
+	_, decoded, found, err := loadBackfillState(ctx, conn, atomicStateKey(decodePhase, opts))
 	if err != nil {
 		return err
 	}
