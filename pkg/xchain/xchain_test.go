@@ -118,7 +118,7 @@ func TestSyncAndBackfill(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewClient(srv.URL + "/")
-	c.dataURL, c.backoff = srv.URL, time.Millisecond
+	c.dataURL, c.backoff, c.dataInterval = srv.URL, time.Millisecond, 20*time.Millisecond
 
 	type sums struct{ Txs, Fees, Last uint64 }
 	stored := func(where string) (s sums) {
@@ -135,7 +135,9 @@ func TestSyncAndBackfill(t *testing.T) {
 
 	state := filepath.Join(t.TempDir(), "state.json")
 	failPage.Store(true)
+	start := time.Now()
 	require.ErrorContains(t, Backfill(ctx, conn, c, state), "429")
+	require.GreaterOrEqual(t, time.Since(start), 20*time.Millisecond, "the second page waits")
 	failPage.Store(false)
 	for i := range 3 { // the second run has nothing left to do, the third starts over
 		if i == 2 {
