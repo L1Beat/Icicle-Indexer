@@ -132,6 +132,17 @@ func Backfill(ctx context.Context, conn driver.Conn, c *Client, stateFile string
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	if st.Txs > 0 {
+		// The file outlives a wiped table. Progress without rows is worthless.
+		var stored uint64
+		if err := conn.QueryRow(ctx, `SELECT count() FROM x_chain_tx_fees WHERE block_number = 0`).Scan(&stored); err != nil {
+			return err
+		}
+		if stored == 0 {
+			slog.Warn("x-chain-backfill: the table has none of the saved progress, starting over", "state", stateFile)
+			st = backfillState{}
+		}
+	}
 	if st.Done {
 		slog.Info("x-chain-backfill: already complete", "vertices", st.Vertices, "txs", st.Txs)
 		return nil

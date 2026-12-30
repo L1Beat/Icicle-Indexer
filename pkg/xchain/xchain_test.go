@@ -137,7 +137,10 @@ func TestSyncAndBackfill(t *testing.T) {
 	failPage.Store(true)
 	require.ErrorContains(t, Backfill(ctx, conn, c, state), "429")
 	failPage.Store(false)
-	for range 2 { // the second run has nothing left to do
+	for i := range 3 { // the second run has nothing left to do, the third starts over
+		if i == 2 {
+			require.NoError(t, conn.Exec(ctx, "TRUNCATE TABLE x_chain_tx_fees"))
+		}
 		require.NoError(t, Backfill(ctx, conn, c, state))
 		require.Equal(t, sums{2, 14, 0}, stored("block_number = 0"))
 	}
