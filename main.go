@@ -299,6 +299,18 @@ func main() {
 	pchainRefetchCmd.Flags().Uint64("step", 5000, "Blocks per fetch and insert")
 	pchainRefetchCmd.Flags().Int("concurrency", 8, "Parallel block requests (the node also serves the live indexer)")
 
+	xchainBackfillCmd := &cobra.Command{
+		Use:   "x-chain-backfill",
+		Short: "Store X-Chain fees from before April 2023 (resumable; the indexer stores the later ones)",
+		Run: func(command *cobra.Command, args []string) {
+			rpc, _ := command.Flags().GetString("rpc")
+			state, _ := command.Flags().GetString("state")
+			cmd.RunXChainBackfill(ctx, rpc, state)
+		},
+	}
+	xchainBackfillCmd.Flags().String("rpc", "", "Node base URL (default: the P-Chain entry in config.yaml)")
+	xchainBackfillCmd.Flags().String("state", "x-chain-backfill.json", "File that keeps the progress")
+
 	lendingRebackfillCmd := &cobra.Command{
 		Use:   "lending-rebackfill",
 		Short: "Re-read one protocol's past daily lending market snapshots and overwrite them (idempotent)",
@@ -487,6 +499,7 @@ func main() {
 		fixturesCmd,
 		validatorBackfillCmd,
 		pchainRefetchCmd,
+		xchainBackfillCmd,
 		lendingRebackfillCmd,
 		&cobra.Command{
 			Use:   "cache",
