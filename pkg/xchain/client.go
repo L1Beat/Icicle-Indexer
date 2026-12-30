@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -103,6 +104,11 @@ type Client struct {
 	dataURL string
 	http    *http.Client
 	backoff time.Duration // first wait before a retry, doubled each time
+
+	// Least time between two Data API requests. At 2.5 requests per second,
+	// half its documented limit, it blocked the server's IP for 24 hours.
+	dataInterval time.Duration
+	lastData     time.Time
 }
 
 // NewClient takes a node's base URL, such as http://127.0.0.1:9650.
@@ -112,6 +118,8 @@ func NewClient(nodeURL string) *Client {
 		dataURL: "https://glacier-api.avax.network/v1/networks/mainnet/blockchains/x-chain/vertices",
 		http:    &http.Client{Timeout: 30 * time.Second},
 		backoff: time.Second,
+
+		dataInterval: time.Second,
 	}
 }
 
@@ -127,6 +135,9 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte) ([]byt
 		if i == attempts || ctx.Err() != nil {
 			return nil, err
 		}
+		if retryAfter > time.Minute {
+			slog.Warn("X-Chain request refused, waiting", "wait", retryAfter, "error", err)
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -137,6 +148,14 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte) ([]byt
 }
 
 func (c *Client) once(ctx context.Context, method, url string, body []byte) ([]byte, time.Duration, error) {
+	if method == http.MethodGet { // the Data API, retries included
+		select {
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(time.Until(c.lastData.Add(c.dataInterval))):
+		}
+		c.lastData = time.Now()
+	}
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err

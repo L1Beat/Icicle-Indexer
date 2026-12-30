@@ -122,11 +122,3 @@ func (s *Server) pchainTxFeesBurned(ctx context.Context) (uint64, error) {
 	err := s.conn.QueryRow(ctx, `SELECT sum(fee) FROM p_chain_tx_fees FINAL WHERE p_chain_id = 0`).Scan(&total)
 	return total, err
 }
-
-// l1ValidatorFeesBurned is the all-time L1 validator fee burn in nAVAX, the
-// same figure as total_l1_fees_paid.
-func (s *Server) l1ValidatorFeesBurned(ctx context.Context) (uint64, error) {
-	var total uint64
-	err := s.conn.QueryRow(ctx, `SELECT toUInt64(sum(total_fees_paid)) FROM l1_fee_stats FINAL WHERE p_chain_id = 0`).Scan(&total)
-	return total, err
-}

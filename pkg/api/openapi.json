@@ -669,7 +669,9 @@
             "type": "string"
           },
           "x_chain_tx_fees": {
+            "description": "null like x_chain",
             "example": "4600000000000",
+            "nullable": true,
             "type": "string"
           }
         },
@@ -8300,7 +8302,7 @@
     },
     "/api/v1/metrics/burned/total": {
       "get": {
-        "description": "All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain figure is its transaction fees, null until they are stored.",
+        "description": "All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain figure is its transaction fees, null until its whole history is stored.",
         "responses": {
           "200": {
             "content": {
@@ -9563,7 +9565,7 @@
     },
     "/api/v1/metrics/fees/daily": {
       "get": {
-        "description": "Get daily L1 validation fee burn computed from validator active periods (512 nAVAX/sec per validator). Omit subnet_id for network-wide totals.",
+        "description": "Get daily L1 validation fee burn computed from each validator's deposits, top-ups and removal: 512 nAVAX/sec while it has balance. Omit subnet_id for network-wide totals.",
         "parameters": [
           {
             "description": "Subnet ID (omit for all L1s)",

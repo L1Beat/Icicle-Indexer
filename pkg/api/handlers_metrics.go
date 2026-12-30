@@ -1,9 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -462,7 +464,7 @@ type ValidatorDailyFeeBurn struct {
 // handleDailyFeeBurn returns daily fee burn data for an L1 subnet, or summed
 // across all L1s when subnet_id is omitted.
 // @Summary Get daily fee burn
-// @Description Get daily L1 validation fee burn computed from validator active periods (512 nAVAX/sec per validator). Omit subnet_id for network-wide totals.
+// @Description Get daily L1 validation fee burn computed from each validator's deposits, top-ups and removal: 512 nAVAX/sec while it has balance. Omit subnet_id for network-wide totals.
 // @Tags Metrics - Fees
 // @Produce json
 // @Param subnet_id query string false "Subnet ID (omit for all L1s)"
@@ -482,176 +484,65 @@ func (s *Server) handleDailyFeeBurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Without subnet_id, sum every L1 on the primary P-Chain (p_chain_id = 0),
-	// like the other network-wide P-Chain stats.
-	subnetFilter, filterArgs := "WHERE subnet_id = ?", []any{subnetID}
-	if subnetID == "" {
-		subnetFilter, filterArgs = "WHERE p_chain_id = 0", nil
-	}
-
-	days := 0 // 0 means "all" — computed from earliest validator
+	days := 0 // 0 means "all"
 	if d := r.URL.Query().Get("days"); d != "" {
 		if parsed, err := strconv.Atoi(d); err == nil && parsed > 0 {
-			days = parsed
+			days = min(parsed, 365)
 		}
 	}
-	if days > 365 {
+	// The per-validator breakdown is one entry per (day, validator), so it keeps
+	// the 365-day cap even when the window defaults to full history.
+	if includeValidators && days == 0 {
 		days = 365
 	}
-
-	// If no days specified (or 0), compute from earliest validator start
-	if days == 0 {
-		var earliest time.Time
-		_ = s.conn.QueryRow(ctx, `
-			SELECT min(start_time) FROM l1_validator_state FINAL `+subnetFilter+`
-		`, filterArgs...).Scan(&earliest)
-		if earliest.IsZero() {
-			writeJSON(w, http.StatusOK, Response{Data: []DailyFeeBurn{}})
-			return
-		}
-		days = int(time.Since(earliest).Hours()/24) + 1
-	}
-	// The per-validator breakdown returns one row per (day, validator), so it
-	// keeps the 365-day cap even when the window defaults to full history.
-	if includeValidators && days > 365 {
-		days = 365
+	var first time.Time
+	if days > 0 {
+		first = time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1-days)
 	}
 
-	// Query: for each day, for each validator, compute active seconds on that day.
-	// A validator is active from start_time until it gets disabled (refund block_time) or until now if still active.
-	// Fee burn = active_seconds * 512 nAVAX/sec
-	query := `
-		WITH
-		dates AS (
-			SELECT toDate(now()) - number AS day
-			FROM numbers(?)
-		),
-		refunds AS (
-			SELECT validation_id, subnet_id, max(block_time) AS disable_time
-			FROM l1_validator_refunds FINAL
-			GROUP BY validation_id, subnet_id
-		),
-		validators AS (
-			SELECT
-				v.validation_id,
-				v.node_id,
-				v.start_time,
-				if(v.active = true,
-					now(),
-					coalesce(r.disable_time, v.start_time)
-				) AS end_time
-			FROM (SELECT * FROM l1_validator_state FINAL ` + subnetFilter + `) v
-			LEFT JOIN refunds r ON r.validation_id = v.validation_id AND r.subnet_id = v.subnet_id
-		)
-		SELECT
-			d.day,
-			v.validation_id,
-			v.node_id,
-			toUInt64(greatest(0,
-				dateDiff('second',
-					greatest(v.start_time, toDateTime64(d.day, 3, 'UTC')),
-					least(v.end_time, toDateTime64(d.day + 1, 3, 'UTC'))
-				)
-			)) AS active_seconds
-		FROM dates d
-		CROSS JOIN validators v
-		WHERE v.start_time < toDateTime64(d.day + 1, 3, 'UTC')
-		  AND v.end_time > toDateTime64(d.day, 3, 'UTC')
-		ORDER BY d.day ASC, active_seconds DESC
-	`
-
-	if !includeValidators {
-		// No per-validator breakdown (always true network-wide): sum in
-		// ClickHouse, one row per day rather than one per (day, validator).
-		agg := `SELECT day, toUInt32(count()) AS validators, sum(active_seconds) AS secs
-			FROM (` + query + `) GROUP BY day ORDER BY day ASC`
-		rows, err := s.conn.Query(ctx, agg, append([]any{days}, filterArgs...)...)
-		if err != nil {
-			slog.Error("Daily fee burn query failed", "subnet_id", subnetID, "error", err)
-			writeInternalError(w, err.Error())
-			return
+	spans, err := s.l1FeeSpans(ctx)
+	if err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
+	// A validator that ran out of balance and was topped up has several spans.
+	byDay := map[time.Time]map[string]*ValidatorDailyFeeBurn{}
+	for _, span := range spans {
+		if subnetID != "" && span.SubnetID != subnetID {
+			continue
 		}
-		defer rows.Close()
-
-		result := []DailyFeeBurn{}
-		for rows.Next() {
-			var day time.Time
-			var validators uint32
-			var activeSecs uint64
-			if err := rows.Scan(&day, &validators, &activeSecs); err != nil {
-				writeInternalError(w, err.Error())
+		span.eachDay(func(day time.Time, seconds uint64) {
+			if day.Before(first) {
 				return
 			}
-			result = append(result, DailyFeeBurn{
-				Date:             day.Format("2006-01-02"),
-				TotalFeesBurned:  activeSecs * 512, // 512 nAVAX/sec
-				ActiveValidators: validators,
-			})
-		}
-		if err := rows.Err(); err != nil {
-			writeInternalError(w, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, Response{Data: result})
-		return
+			if byDay[day] == nil {
+				byDay[day] = map[string]*ValidatorDailyFeeBurn{}
+			}
+			v := byDay[day][span.ValidationID]
+			if v == nil {
+				v = &ValidatorDailyFeeBurn{ValidationID: span.ValidationID, NodeID: span.NodeID}
+				byDay[day][span.ValidationID] = v
+			}
+			v.ActiveSecs += seconds
+			v.FeesBurned += seconds * l1FeeRate
+		})
 	}
 
-	rows, err := s.conn.Query(ctx, query, append([]any{days}, filterArgs...)...)
-	if err != nil {
-		slog.Error("Daily fee burn query failed", "subnet_id", subnetID, "error", err)
-		writeInternalError(w, err.Error())
-		return
-	}
-	defer rows.Close()
-
-	// Aggregate results by day
-	type dayKey = string
-	dayMap := make(map[dayKey]*DailyFeeBurn)
-	dayOrder := []dayKey{}
-
-	for rows.Next() {
-		var day time.Time
-		var validationID, nodeID string
-		var activeSecs uint64
-
-		if err := rows.Scan(&day, &validationID, &nodeID, &activeSecs); err != nil {
-			writeInternalError(w, err.Error())
-			return
+	result := make([]DailyFeeBurn, 0, len(byDay))
+	for day, validators := range byDay {
+		entry := DailyFeeBurn{Date: day.Format(time.DateOnly), ActiveValidators: uint32(len(validators))}
+		for _, v := range validators {
+			entry.TotalFeesBurned += v.FeesBurned
+			if includeValidators {
+				entry.Validators = append(entry.Validators, *v)
+			}
 		}
-
-		dateStr := day.Format("2006-01-02")
-		feesBurned := activeSecs * 512 // 512 nAVAX/sec
-
-		entry, ok := dayMap[dateStr]
-		if !ok {
-			entry = &DailyFeeBurn{Date: dateStr}
-			dayMap[dateStr] = entry
-			dayOrder = append(dayOrder, dateStr)
-		}
-
-		entry.TotalFeesBurned += feesBurned
-		entry.ActiveValidators++
-
-		if includeValidators {
-			entry.Validators = append(entry.Validators, ValidatorDailyFeeBurn{
-				ValidationID: validationID,
-				NodeID:       nodeID,
-				FeesBurned:   feesBurned,
-				ActiveSecs:   activeSecs,
-			})
-		}
+		slices.SortFunc(entry.Validators, func(a, b ValidatorDailyFeeBurn) int {
+			return cmp.Or(cmp.Compare(b.ActiveSecs, a.ActiveSecs), cmp.Compare(a.ValidationID, b.ValidationID))
+		})
+		result = append(result, entry)
 	}
-	if err := rows.Err(); err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
-
-	// Build ordered result
-	result := make([]DailyFeeBurn, 0, len(dayOrder))
-	for _, d := range dayOrder {
-		result = append(result, *dayMap[d])
-	}
-
+	slices.SortFunc(result, func(a, b DailyFeeBurn) int { return cmp.Compare(a.Date, b.Date) })
 	writeJSON(w, http.StatusOK, Response{Data: result})
 }
 
@@ -825,7 +716,7 @@ func (s *Server) handleFeeBurn(w http.ResponseWriter, r *http.Request) {
 const cChainID uint32 = 43114
 
 // BurnedByChain holds the all-time burn per Avalanche chain, nAVAX strings.
-// XChain is nil (null) until its fees are stored.
+// XChain is nil (null) until its whole history is stored.
 type BurnedByChain struct {
 	PChain *string `json:"p_chain"`
 	XChain *string `json:"x_chain"`
@@ -835,11 +726,11 @@ type BurnedByChain struct {
 // BurnedBySource splits the same total by what the AVAX was paid for, nAVAX
 // strings.
 type BurnedBySource struct {
-	CChainTxFees           string `json:"c_chain_tx_fees" example:"5240644480070622"`
-	CChainImportExportFees string `json:"c_chain_import_export_fees" example:"500000000000"`
-	XChainTxFees           string `json:"x_chain_tx_fees" example:"4600000000000"`
-	PChainTxFees           string `json:"p_chain_tx_fees" example:"789085028792"`
-	L1ValidatorFees        string `json:"l1_validator_fees" example:"20437305768278"`
+	CChainTxFees           string  `json:"c_chain_tx_fees" example:"5240644480070622"`
+	CChainImportExportFees string  `json:"c_chain_import_export_fees" example:"500000000000"`
+	XChainTxFees           *string `json:"x_chain_tx_fees" example:"4600000000000"` // null like x_chain
+	PChainTxFees           string  `json:"p_chain_tx_fees" example:"789085028792"`
+	L1ValidatorFees        string  `json:"l1_validator_fees" example:"20437305768278"`
 }
 
 // NetworkBurnedTotal is the network-wide all-time AVAX burned with a P/X/C split.
@@ -851,10 +742,21 @@ type NetworkBurnedTotal struct {
 	UpdatedAt   time.Time      `json:"updated_at"`
 }
 
+// xChainFees formats an X-Chain fee sum, or returns nil while its history is
+// incomplete. x-chain-backfill works backwards, so it has reached the start once
+// there is a fee from the chain's first day, 22 September 2020.
+func xChainFees(first time.Time, fees uint64) *string {
+	if first.Unix() <= 0 || !first.Before(time.Date(2020, 9, 23, 0, 0, 0, 0, time.UTC)) {
+		return nil
+	}
+	v := strconv.FormatUint(fees, 10)
+	return &v
+}
+
 // handleNetworkBurnedTotal returns the network-wide all-time AVAX burned, split
 // by chain and by source.
 // @Summary Get network total AVAX burned
-// @Description All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain figure is its transaction fees, null until they are stored.
+// @Description All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain figure is its transaction fees, null until its whole history is stored.
 // @Tags Metrics - Fees
 // @Produce json
 // @Success 200 {object} Response{data=NetworkBurnedTotal}
@@ -889,9 +791,14 @@ func (s *Server) handleNetworkBurnedTotal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var xFees uint64
-	if err := s.conn.QueryRow(ctx, `SELECT sum(fee) FROM x_chain_tx_fees FINAL`).Scan(&xFees); err != nil {
+	var xFirst time.Time
+	if err := s.conn.QueryRow(ctx, `SELECT sum(fee), minOrDefault(block_time) FROM x_chain_tx_fees FINAL`).Scan(&xFees, &xFirst); err != nil {
 		writeInternalError(w, err.Error())
 		return
+	}
+	xStr := xChainFees(xFirst, xFees)
+	if xStr == nil {
+		xFees = 0
 	}
 	l1Fees, err := s.l1ValidatorFeesBurned(ctx)
 	if err != nil {
@@ -901,11 +808,6 @@ func (s *Server) handleNetworkBurnedTotal(w http.ResponseWriter, r *http.Request
 
 	cStr := strconv.FormatUint(cTotal+atomicFees, 10)
 	pStr := strconv.FormatUint(txFees+l1Fees, 10)
-	var xStr *string
-	if xFees > 0 {
-		v := strconv.FormatUint(xFees, 10)
-		xStr = &v
-	}
 	resp := NetworkBurnedTotal{
 		Unit:        "nAVAX",
 		TotalBurned: strconv.FormatUint(cTotal+atomicFees+xFees+txFees+l1Fees, 10),
@@ -917,7 +819,7 @@ func (s *Server) handleNetworkBurnedTotal(w http.ResponseWriter, r *http.Request
 		BySource: BurnedBySource{
 			CChainTxFees:           strconv.FormatUint(cTotal, 10),
 			CChainImportExportFees: strconv.FormatUint(atomicFees, 10),
-			XChainTxFees:           strconv.FormatUint(xFees, 10),
+			XChainTxFees:           xStr,
 			PChainTxFees:           strconv.FormatUint(txFees, 10),
 			L1ValidatorFees:        strconv.FormatUint(l1Fees, 10),
 		},
