@@ -388,7 +388,7 @@ func main() {
 
 	atomicBackfillCmd := &cobra.Command{
 		Use:   "atomic-backfill",
-		Short: "Add C-Chain atomic imports/exports to native balances for past blocks (resumable: decode from raw_blocks, then --apply)",
+		Short: "Add C-Chain atomic imports/exports to native balances, and their fees to the burned total, for past blocks (resumable: decode from raw_blocks, then --apply)",
 		Run: func(command *cobra.Command, args []string) {
 			var opts cmd.AtomicBackfillOptions
 			opts.From, _ = command.Flags().GetUint32("from")
