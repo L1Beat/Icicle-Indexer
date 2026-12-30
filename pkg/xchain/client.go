@@ -148,6 +148,14 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte) ([]byt
 }
 
 func (c *Client) once(ctx context.Context, method, url string, body []byte) ([]byte, time.Duration, error) {
+	if method == http.MethodGet { // the Data API, retries included
+		select {
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(time.Until(c.lastData.Add(c.dataInterval))):
+		}
+		c.lastData = time.Now()
+	}
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err
@@ -248,12 +256,6 @@ func (c *Client) vertices(ctx context.Context, token string) (*vertexPage, error
 	if token != "" {
 		url += "&pageToken=" + token
 	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-time.After(time.Until(c.lastData.Add(c.dataInterval))):
-	}
-	c.lastData = time.Now()
 	b, err := c.do(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err

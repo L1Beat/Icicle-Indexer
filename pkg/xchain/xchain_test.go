@@ -137,7 +137,7 @@ func TestSyncAndBackfill(t *testing.T) {
 	failPage.Store(true)
 	start := time.Now()
 	require.ErrorContains(t, Backfill(ctx, conn, c, state), "429")
-	require.GreaterOrEqual(t, time.Since(start), 20*time.Millisecond, "the second page waits")
+	require.GreaterOrEqual(t, time.Since(start), 7*20*time.Millisecond, "the second page and its 6 retries wait")
 	failPage.Store(false)
 	for i := range 3 { // the second run has nothing left to do, the third starts over
 		if i == 2 {

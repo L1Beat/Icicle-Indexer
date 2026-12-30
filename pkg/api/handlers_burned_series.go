@@ -102,7 +102,7 @@ func (s *Server) dailyBurn(ctx context.Context) (days []dayBurn, xFirst time.Tim
 		for _, span := range spans {
 			span.eachDay(func(day time.Time, seconds uint64) { add(day, burnL1Validators, seconds*l1FeeRate) })
 		}
-		complete := !xFirst.IsZero() && xChainFees(xFirst, 0) != nil
+		complete := xChainFees(xFirst, 0) != nil
 		days := []dayBurn{}
 		for day, b := range byDay {
 			if !complete {

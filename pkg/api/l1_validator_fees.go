@@ -29,7 +29,7 @@ type l1FeeEvent struct {
 
 // replayL1Fees returns when each validator paid fees. A validator stops when its
 // balance is used up, for which there is no transaction, and starts again with
-// the next deposit. Events must be ordered by validator and time.
+// the next deposit. Events must be ordered by validator, then as they happened.
 func replayL1Fees(events []l1FeeEvent, now int64) []l1FeeSpan {
 	var spans []l1FeeSpan
 	var balance uint64
@@ -74,27 +74,28 @@ func (s l1FeeSpan) eachDay(f func(day time.Time, seconds uint64)) {
 // l1FeeSpans replays all L1 validators of the primary P-Chain. Neither
 // l1_validator_history nor l1_validator_balance_txs has every initial deposit,
 // so both are read. The latter can miss top-ups too, those come from the
-// transactions.
+// transactions. Blocks can share a second, so events are ordered by block, and a
+// removal comes last in its block.
 func (s *Server) l1FeeSpans(ctx context.Context) ([]l1FeeSpan, error) {
 	v, err := s.burnCache.get(ctx, "l1-fee-spans", func(ctx context.Context) (interface{}, error) {
 		rows, err := s.conn.Query(ctx, `
 			SELECT v.subnet_id, e.id, v.node_id, e.t, e.removal, e.amount
 			FROM (
-				SELECT validation_id AS id, toInt64(toUnixTimestamp(created_time)) AS t, false AS removal, initial_balance AS amount
+				SELECT validation_id AS id, created_block AS block, toInt64(toUnixTimestamp(created_time)) AS t, false AS removal, initial_balance AS amount
 				FROM (
-					SELECT validation_id, created_time, initial_balance FROM l1_validator_history WHERE p_chain_id = 0
+					SELECT validation_id, created_block, created_time, initial_balance FROM l1_validator_history WHERE p_chain_id = 0
 					UNION ALL
-					SELECT validation_id, block_time, amount FROM l1_validator_balance_txs
+					SELECT validation_id, block_number, block_time, amount FROM l1_validator_balance_txs
 					WHERE p_chain_id = 0 AND tx_type IN ('ConvertSubnetToL1', 'RegisterL1Validator')
 				)
 				LIMIT 1 BY validation_id
 				UNION ALL
-				SELECT toString(tx_data.validationID), toInt64(toUnixTimestamp(block_time)), tx_type = 'DisableL1Validator', toUInt64OrZero(toString(tx_data.balance))
+				SELECT toString(tx_data.validationID), block_number, toInt64(toUnixTimestamp(block_time)), tx_type = 'DisableL1Validator', toUInt64OrZero(toString(tx_data.balance))
 				FROM p_chain_txs
 				WHERE p_chain_id = 0 AND tx_type IN ('IncreaseL1ValidatorBalance', 'DisableL1Validator')
 				LIMIT 1 BY tx_id
 				UNION ALL
-				SELECT validation_id, toInt64(toUnixTimestamp(block_time)), true, 0
+				SELECT validation_id, block_number, toInt64(toUnixTimestamp(block_time)), true, 0
 				FROM l1_validator_weight_txs FINAL
 				WHERE p_chain_id = 0 AND weight = 0
 			) e
@@ -108,7 +109,7 @@ func (s *Server) l1FeeSpans(ctx context.Context) ([]l1FeeSpan, error) {
 				GROUP BY validation_id
 			) v ON v.validation_id = e.id
 			WHERE e.id != ''
-			ORDER BY e.id, e.t, e.removal DESC`)
+			ORDER BY e.id, e.block, e.removal`)
 		if err != nil {
 			return nil, err
 		}

@@ -40,6 +40,13 @@ func TestReplayL1Fees(t *testing.T) {
 	require.Equal(t, []string{"1970-01-01 10", "1970-01-02 86400", "1970-01-03 5"}, days)
 }
 
+func TestXChainFees(t *testing.T) {
+	for _, first := range []time.Time{{}, time.Unix(0, 0), time.Date(2020, 9, 23, 0, 0, 0, 0, time.UTC)} {
+		require.Nil(t, xChainFees(first, 5), first)
+	}
+	require.Equal(t, "5", *xChainFees(time.Date(2020, 9, 22, 2, 0, 0, 0, time.UTC), 5))
+}
+
 func TestBurnedSeries_BadInput(t *testing.T) {
 	server := NewTestServer(&MockConn{})
 	for _, q := range []string{"granularity=hour", "from=nonsense", "to=nonsense"} {
@@ -84,7 +91,9 @@ func TestBurnedSeriesAgainstClickHouse(t *testing.T) {
 		`INSERT INTO p_chain_tx_fees (p_chain_id, block_number, tx_id, block_time, fee) VALUES (0, 1, 'p', '2026-12-01 00:00:00', 30), (5, 1, 'q', '2026-12-01 00:00:00', 7)`,
 		// "both" is in both tables and must count once. It burns 20 s over midnight,
 		// runs out, and is topped up on 1 December with 30 s, removed after 10 s.
-		`INSERT INTO l1_validator_history (validation_id, subnet_id, node_id, created_time, initial_balance) VALUES ('both', 's1', 'n1', '2026-11-28 23:59:50', 10240)`,
+		`INSERT INTO l1_validator_history (validation_id, subnet_id, node_id, created_block, created_time, initial_balance) VALUES
+			('both', 's1', 'n1', 1, '2026-11-28 23:59:50', 10240),
+			('same second', 's1', 'n3', 2, '2026-11-29 06:00:00', 512000)`,
 		`INSERT INTO l1_validator_balance_txs (validation_id, tx_id, tx_type, subnet_id, node_id, block_time, amount) VALUES
 			('both', 'a', 'RegisterL1Validator', 's1', 'n1', '2026-11-28 23:59:50', 10240),
 			('only', 'b', 'ConvertSubnetToL1', 's2', 'n2', '2026-11-29 05:00:00', 512000)`,
@@ -93,7 +102,9 @@ func TestBurnedSeriesAgainstClickHouse(t *testing.T) {
 			('t', 'IncreaseL1ValidatorBalance', 5, '2026-12-01 10:00:00', '{"validationID":"both","balance":15360}'),
 			('t', 'IncreaseL1ValidatorBalance', 5, '2026-12-01 10:00:00', '{"validationID":"both","balance":15360}'),
 			('d', 'DisableL1Validator', 6, '2026-11-29 05:01:40', '{"validationID":"only"}')`,
-		`INSERT INTO l1_validator_weight_txs (validation_id, tx_id, weight, block_time) VALUES ('both', 'w', 0, '2026-12-01 10:00:10'), ('only', 'w2', 9, '2026-11-29 05:00:01')`,
+		`INSERT INTO l1_validator_weight_txs (validation_id, tx_id, weight, block_number, block_time) VALUES
+			('both', 'w', 0, 7, '2026-12-01 10:00:10'), ('only', 'w2', 9, 2, '2026-11-29 05:00:01'),
+			('same second', 'w3', 0, 3, '2026-11-29 06:00:00')`,
 	} {
 		require.NoError(t, conn.Exec(ctx, q))
 	}
