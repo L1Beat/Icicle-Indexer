@@ -2360,7 +2360,7 @@ const docTemplate = `{
         },
         "/api/v1/metrics/burned/total": {
             "get": {
-                "description": "All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees, without the fees of imports and exports to other chains. The X-Chain is not indexed: it is null and not in the total.",
+                "description": "All-time AVAX burned across Avalanche, split P/X/C. Amounts are nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus L1 validator fees. The C-Chain figure is its EVM transaction fees plus the fees of imports and exports to other chains. The X-Chain is not indexed: it is null and not in the total.",
                 "produces": [
                     "application/json"
                 ],
@@ -4924,6 +4924,27 @@ const docTemplate = `{
                 }
             }
         },
+        "api.BurnedBySource": {
+            "type": "object",
+            "properties": {
+                "c_chain_import_export_fees": {
+                    "type": "string",
+                    "example": "500000000000"
+                },
+                "c_chain_tx_fees": {
+                    "type": "string",
+                    "example": "5240644480070622"
+                },
+                "l1_validator_fees": {
+                    "type": "string",
+                    "example": "20437305768278"
+                },
+                "p_chain_tx_fees": {
+                    "type": "string",
+                    "example": "789085028792"
+                }
+            }
+        },
         "api.ChainInfo": {
             "type": "object",
             "properties": {
@@ -7091,6 +7112,9 @@ const docTemplate = `{
             "properties": {
                 "by_chain": {
                     "$ref": "#/definitions/api.BurnedByChain"
+                },
+                "by_source": {
+                    "$ref": "#/definitions/api.BurnedBySource"
                 },
                 "total_burned": {
                     "description": "nAVAX",

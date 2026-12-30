@@ -342,6 +342,21 @@ definitions:
       x_chain:
         type: string
     type: object
+  api.BurnedBySource:
+    properties:
+      c_chain_import_export_fees:
+        example: "500000000000"
+        type: string
+      c_chain_tx_fees:
+        example: "5240644480070622"
+        type: string
+      l1_validator_fees:
+        example: "20437305768278"
+        type: string
+      p_chain_tx_fees:
+        example: "789085028792"
+        type: string
+    type: object
   api.ChainInfo:
     properties:
       active_validators:
@@ -1847,6 +1862,8 @@ definitions:
     properties:
       by_chain:
         $ref: '#/definitions/api.BurnedByChain'
+      by_source:
+        $ref: '#/definitions/api.BurnedBySource'
       total_burned:
         description: nAVAX
         example: "5013452000000000"
@@ -4565,9 +4582,9 @@ paths:
     get:
       description: 'All-time AVAX burned across Avalanche, split P/X/C. Amounts are
         nAVAX (1 nAVAX = 1e9 wei). The P-Chain figure is its transaction fees plus
-        L1 validator fees. The C-Chain figure is its EVM transaction fees, without
-        the fees of imports and exports to other chains. The X-Chain is not indexed:
-        it is null and not in the total.'
+        L1 validator fees. The C-Chain figure is its EVM transaction fees plus the
+        fees of imports and exports to other chains. The X-Chain is not indexed: it
+        is null and not in the total.'
       produces:
       - application/json
       responses:

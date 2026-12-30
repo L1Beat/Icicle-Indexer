@@ -181,6 +181,21 @@ CREATE TABLE IF NOT EXISTS raw_atomic_transfers (
 ) ENGINE = ReplacingMergeTree
 ORDER BY (chain_id, block_number, tx_index, kind, idx);
 
+-- Fees of C-Chain atomic transactions, one row per transaction that paid one.
+-- The whole fee is burned: AVAX consumed less AVAX produced. Not part of the
+-- fees_burned metrics, which cover EVM transactions. Written together with
+-- raw_atomic_transfers.
+CREATE TABLE IF NOT EXISTS c_chain_atomic_fees (
+    chain_id UInt32,
+    block_number UInt32,
+    block_time DateTime64(3, 'UTC'),
+    tx_id FixedString(32),
+    tx_index UInt16,
+    kind Enum8('import' = 1, 'export' = 2),
+    fee UInt64  -- nAVAX
+) ENGINE = ReplacingMergeTree
+ORDER BY (chain_id, block_number, tx_index);
+
 -- Logs table - event logs emitted by smart contracts
 CREATE TABLE IF NOT EXISTS raw_logs (
     chain_id UInt32,  -- Multiple chains in same tables

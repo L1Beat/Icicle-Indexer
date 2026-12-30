@@ -118,6 +118,9 @@ func TestPChainFeesAgainstClickHouse(t *testing.T) {
 		period DateTime64(3, 'UTC'), value UInt64, computed_at DateTime64(3, 'UTC') DEFAULT now64(3))
 		ENGINE = ReplacingMergeTree(computed_at) ORDER BY (chain_id, metric_name, granularity, period)`))
 	require.NoError(t, conn.Exec(ctx, `INSERT INTO metrics (chain_id, metric_name, granularity, period, value) VALUES (43114, 'fees_burned_total', 'day', '2026-12-28 00:00:00', 9000000)`))
+	for range 2 { // a block stored twice counts once
+		require.NoError(t, conn.Exec(ctx, `INSERT INTO c_chain_atomic_fees (chain_id, block_number, tx_index, kind, fee) VALUES (43114, 7, 0, 'import', 300), (43114, 7, 1, 'export', 40)`))
+	}
 	server := NewTestServer(&MockConn{})
 	server.conn = conn
 	get := func(path string, data any) {
@@ -128,9 +131,10 @@ func TestPChainFeesAgainstClickHouse(t *testing.T) {
 	var net NetworkBurnedTotal
 	get("/api/v1/metrics/burned/total", &net)
 	require.Equal(t, fmt.Sprint(total+5700), *net.ByChain.PChain)
-	require.Equal(t, "9000000", *net.ByChain.CChain)
+	require.Equal(t, "9000340", *net.ByChain.CChain)
 	require.Nil(t, net.ByChain.XChain)
-	require.Equal(t, fmt.Sprint(total+5700+9000000), net.TotalBurned)
+	require.Equal(t, BurnedBySource{CChainTxFees: "9000000", CChainImportExportFees: "340", PChainTxFees: fmt.Sprint(total), L1ValidatorFees: "5700"}, net.BySource)
+	require.Equal(t, fmt.Sprint(total+5700+9000340), net.TotalBurned)
 
 	for _, g := range []string{"hour", "day", "week", "month"} {
 		var burn PChainFeeBurnResponse

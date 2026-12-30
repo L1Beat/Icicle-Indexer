@@ -180,6 +180,7 @@ func wipeCalculatedTables(conn driver.Conn, all bool) error {
 		// (scripts/backfill_pchain_tx_fees.sql), so keep it with its source.
 		keepTables["p_chain_tx_fees"] = true
 		keepTables["p_chain_tx_fees_mv"] = true
+		keepTables["c_chain_atomic_fees"] = true // history: atomic-backfill
 	}
 
 	var tables []struct {

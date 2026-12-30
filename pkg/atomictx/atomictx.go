@@ -132,6 +132,14 @@ type Transfer struct {
 	OtherChain ids.ID // source chain (import) or destination chain (export)
 }
 
+// Fee is the AVAX one atomic tx burned: what it consumed less what it produced.
+type Fee struct {
+	TxID    ids.ID
+	TxIndex uint16 // position of the atomic tx in the block
+	Kind    string
+	Amount  uint64 // nAVAX
+}
+
 // AmountWei is the transfer amount in wei.
 func (t Transfer) AmountWei() *big.Int {
 	return new(big.Int).Mul(new(big.Int).SetUint64(t.Amount), X2CRate)
@@ -140,50 +148,73 @@ func (t Transfer) AmountWei() *big.Int {
 // ErrDecode wraps every ExtData decoding failure.
 var ErrDecode = errors.New("atomictx: decode ExtData")
 
-// Decode parses a block's ExtData and returns its AVAX transfers. Non-AVAX
-// assets are skipped. batch selects the post-ApricotPhase5 format; if the
+// Decode parses a block's ExtData and returns its AVAX transfers and the fee of
+// each tx that paid one. Non-AVAX assets are skipped. batch selects the post-ApricotPhase5 format; if the
 // bytes do not parse in that format the other one is tried, since the codec
 // rejects trailing bytes and the two cannot both parse.
-func Decode(extData []byte, batch bool, avaxAssetID ids.ID) ([]Transfer, error) {
+func Decode(extData []byte, batch bool, avaxAssetID ids.ID) ([]Transfer, []Fee, error) {
 	if len(extData) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	txs, err := unmarshal(extData, batch)
 	if err != nil {
 		var err2 error
 		if txs, err2 = unmarshal(extData, !batch); err2 != nil {
-			return nil, fmt.Errorf("%w: %v", ErrDecode, err)
+			return nil, nil, fmt.Errorf("%w: %v", ErrDecode, err)
 		}
 	}
 	var out []Transfer
+	var fees []Fee
 	for i, tx := range txs {
 		raw, err := atomicCodec.Marshal(codecVersion, tx)
 		if err != nil {
-			return nil, fmt.Errorf("%w: re-marshal tx %d: %v", ErrDecode, i, err)
+			return nil, nil, fmt.Errorf("%w: re-marshal tx %d: %v", ErrDecode, i, err)
 		}
 		txID := ids.ID(sha256.Sum256(raw))
+		var kind string
+		var consumed, produced uint64
 		switch u := tx.Unsigned.(type) {
 		case *UnsignedImportTx:
+			kind = KindImport
+			for _, in := range u.ImportedInputs {
+				if in.AssetID() == avaxAssetID {
+					consumed += in.Input().Amount()
+				}
+			}
 			for j, o := range u.Outs {
 				if o.AssetID != avaxAssetID {
 					continue
 				}
+				produced += o.Amount
 				out = append(out, Transfer{TxID: txID, TxIndex: uint16(i), Index: uint16(j), Kind: KindImport,
 					Address: o.Address, Amount: o.Amount, OtherChain: u.SourceChain})
 			}
 		case *UnsignedExportTx:
+			kind = KindExport
+			for _, o := range u.ExportedOutputs {
+				if o.AssetID() == avaxAssetID {
+					produced += o.Output().Amount()
+				}
+			}
 			for j, in := range u.Ins {
 				if in.AssetID != avaxAssetID {
 					continue
 				}
+				consumed += in.Amount
 				out = append(out, Transfer{TxID: txID, TxIndex: uint16(i), Index: uint16(j), Kind: KindExport,
 					Address: in.Address, Amount: in.Amount, OtherChain: u.DestinationChain})
 			}
 		default:
-			return nil, fmt.Errorf("%w: tx %d has unknown type %T", ErrDecode, i, tx.Unsigned)
+			return nil, nil, fmt.Errorf("%w: tx %d has unknown type %T", ErrDecode, i, tx.Unsigned)
+		}
+		if consumed < produced {
+			return nil, nil, fmt.Errorf("%w: tx %d produces %d nAVAX from %d", ErrDecode, i, produced, consumed)
+		}
+		if consumed > produced {
+			fees = append(fees, Fee{TxID: txID, TxIndex: uint16(i), Kind: kind, Amount: consumed - produced})
 		}
 	}
-	return out, nil
+	return out, fees, nil
 }
 
 func unmarshal(b []byte, batch bool) ([]*signedTx, error) {

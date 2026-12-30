@@ -36,8 +36,8 @@ type AtomicBackfillOptions struct {
 // RunAtomicBackfill runs one of two resumable phases on the C-Chain.
 //
 // Phase 1 (default) decodes raw_blocks.block_extra_data for [From, To) into
-// raw_atomic_transfers. It needs no RPC and can be re-run: the table
-// deduplicates.
+// raw_atomic_transfers and c_chain_atomic_fees. It needs no RPC and can be
+// re-run: both tables deduplicate.
 //
 // Phase 2 (--apply, after phase 1 finished) sets atomic_in/atomic_out on the
 // native_balance_changes rows of [From, To). Each atomic transfer goes to the
@@ -71,12 +71,16 @@ func RunAtomicBackfill(ctx context.Context, opts AtomicBackfillOptions) {
 	}
 }
 
+// decodePhase names the decode phase's saved progress. Progress saved as
+// "decode" is from before fees were stored: those ranges must decode again.
+const decodePhase = "decode-fees"
+
 func atomicStateKey(phase string, opts AtomicBackfillOptions) string {
 	return fmt.Sprintf("atomic-%s:%d:%d-%d", phase, evmsyncer.CChainID, opts.From, opts.To)
 }
 
 func decodeAtomic(ctx context.Context, conn driver.Conn, opts AtomicBackfillOptions) error {
-	key := atomicStateKey("decode", opts)
+	key := atomicStateKey(decodePhase, opts)
 	_, next, found, err := loadBackfillState(ctx, conn, key)
 	if err != nil {
 		return err
@@ -99,12 +103,12 @@ func decodeAtomic(ctx context.Context, conn driver.Conn, opts AtomicBackfillOpti
 		if end > opts.To || end < next {
 			end = opts.To
 		}
-		rows, blocks, err := decodeAtomicRange(ctx, conn, next, end)
+		rows, fees, blocks, err := decodeAtomicRange(ctx, conn, next, end)
 		if err != nil {
 			return err
 		}
 		writeCtx := context.WithoutCancel(ctx)
-		if err := evmsyncer.WriteAtomicTransfers(writeCtx, conn, evmsyncer.CChainID, rows); err != nil {
+		if err := evmsyncer.WriteAtomic(writeCtx, conn, evmsyncer.CChainID, rows, fees); err != nil {
 			return fmt.Errorf("insert %d-%d: %w", next, end-1, err)
 		}
 		if err := saveBackfillState(writeCtx, conn, key, opts.To, end); err != nil {
@@ -113,7 +117,7 @@ func decodeAtomic(ctx context.Context, conn driver.Conn, opts AtomicBackfillOpti
 		total += len(rows)
 		txBlocks += blocks
 		slog.Info("atomic-backfill: decoded", "blocks", fmt.Sprintf("%d-%d", next, end-1), "atomic_blocks", blocks,
-			"transfers", len(rows), "total_transfers", total,
+			"transfers", len(rows), "fees", len(fees), "total_transfers", total,
 			"progress", fmt.Sprintf("%.2f%%", 100*float64(end-opts.From)/float64(opts.To-opts.From)))
 		next = end
 	}
@@ -138,7 +142,7 @@ func extDataHash(extData []byte) [32]byte {
 // every block whose ExtData is stored or whose header says it has some, checks
 // the stored bytes against the header hash, and fails on a mismatch or a
 // decode error, since either would leave balances wrong.
-func decodeAtomicRange(ctx context.Context, conn driver.Conn, from, to uint32) ([]evmsyncer.AtomicTransferRow, int, error) {
+func decodeAtomicRange(ctx context.Context, conn driver.Conn, from, to uint32) ([]evmsyncer.AtomicTransferRow, []evmsyncer.AtomicFeeRow, int, error) {
 	rows, err := conn.Query(ctx, `
 		SELECT block_number, block_time, block_extra_data, ext_data_hash
 		FROM raw_blocks
@@ -146,10 +150,11 @@ func decodeAtomicRange(ctx context.Context, conn driver.Conn, from, to uint32) (
 		  AND (length(block_extra_data) > 0 OR ext_data_hash NOT IN (unhex(?), toFixedString('', 32)))
 		ORDER BY block_number`, evmsyncer.CChainID, from, to, hex.EncodeToString(emptyExtDataHash[:]))
 	if err != nil {
-		return nil, 0, fmt.Errorf("read raw_blocks %d-%d: %w", from, to-1, err)
+		return nil, nil, 0, fmt.Errorf("read raw_blocks %d-%d: %w", from, to-1, err)
 	}
 	defer rows.Close()
 	var out []evmsyncer.AtomicTransferRow
+	var fees []evmsyncer.AtomicFeeRow
 	blocks := 0
 	for rows.Next() {
 		var (
@@ -159,21 +164,22 @@ func decodeAtomicRange(ctx context.Context, conn driver.Conn, from, to uint32) (
 			wantHash string
 		)
 		if err := rows.Scan(&num, &t, &extData, &wantHash); err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		// A zero hash means the header field was not stored: nothing to check.
 		if got := extDataHash([]byte(extData)); wantHash != string(make([]byte, 32)) && string(got[:]) != wantHash {
-			return nil, 0, fmt.Errorf("block %d: stored block_extra_data (%d bytes) does not match the header ext_data_hash %x",
+			return nil, nil, 0, fmt.Errorf("block %d: stored block_extra_data (%d bytes) does not match the header ext_data_hash %x",
 				num, len(extData), wantHash)
 		}
-		r, err := evmsyncer.DecodeBlockAtomic(num, t.UTC(), []byte(extData))
+		r, f, err := evmsyncer.DecodeBlockAtomic(num, t.UTC(), []byte(extData))
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		out = append(out, r...)
+		fees = append(fees, f...)
 		blocks++
 	}
-	return out, blocks, rows.Err()
+	return out, fees, blocks, rows.Err()
 }
 
 // nbRow is a native_balance_changes row, keyed by (wallet, from, to).
@@ -285,11 +291,18 @@ func readNativeBalancesWatermark(ctx context.Context, conn driver.Conn) (uint64,
 }
 
 func applyAtomic(ctx context.Context, conn driver.Conn, opts AtomicBackfillOptions) error {
-	_, decoded, found, err := loadBackfillState(ctx, conn, atomicStateKey("decode", opts))
-	if err != nil {
-		return err
+	// Balances need only the transfers, which the older "decode" phase stored too.
+	var decoded uint32
+	for _, phase := range []string{decodePhase, "decode"} {
+		_, next, found, err := loadBackfillState(ctx, conn, atomicStateKey(phase, opts))
+		if err != nil {
+			return err
+		}
+		if found {
+			decoded = max(decoded, next)
+		}
 	}
-	if !found || decoded < opts.To {
+	if decoded < opts.To {
 		return fmt.Errorf("decode phase for %d-%d is not complete (at %d), run it first", opts.From, opts.To, decoded)
 	}
 	wm, err := readNativeBalancesWatermark(ctx, conn)
