@@ -23,7 +23,7 @@ func primaryNodeURL(configs []ChainConfig) string {
 
 // RunXChainBackfill stores the X-Chain fees from before April 2023. The indexer
 // stores the later ones.
-func RunXChainBackfill(ctx context.Context, peer string, dryRun bool) {
+func RunXChainBackfill(ctx context.Context, peer, file string, dryRun bool) {
 	if peer == "" {
 		configs, err := LoadConfig("config.yaml")
 		if err != nil {
@@ -43,7 +43,7 @@ func RunXChainBackfill(ctx context.Context, peer string, dryRun bool) {
 	if err := chwrapper.CreateTables(conn); err != nil {
 		log.Fatalf("Failed to create tables: %v", err)
 	}
-	if err := xchain.Backfill(ctx, conn, peer, dryRun); err != nil {
+	if err := xchain.Backfill(ctx, conn, peer, file, dryRun); err != nil {
 		log.Fatalf("x-chain-backfill: %v", err)
 	}
 }

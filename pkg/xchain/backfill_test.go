@@ -3,8 +3,10 @@ package xchain
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -108,7 +110,7 @@ func TestWalk(t *testing.T) {
 	}
 	last := d.vertex(6, parents)
 
-	dag, err := walk(ctx, d.get, testChain, last)
+	dag, err := walk(ctx, d.get, testChain, last, "")
 	require.NoError(t, err)
 	require.Len(t, dag, 12)
 	require.Equal(t, first.ID(), dag[0].txs[0].id)
@@ -122,19 +124,83 @@ func TestWalk(t *testing.T) {
 		}
 	}
 
-	_, err = walk(ctx, d.get, ids.ID{'y'}, last)
+	_, err = walk(ctx, d.get, ids.ID{'y'}, last, "")
 	require.ErrorContains(t, err, "is of chain")
 	other, err := vertex.Build(testChain, 3, nil, [][]byte{d.tx(1, ids.Empty).Bytes()})
 	require.NoError(t, err)
 	d.extra = other.Bytes()
-	_, err = walk(ctx, d.get, testChain, last)
+	_, err = walk(ctx, d.get, testChain, last, "")
 	require.ErrorContains(t, err, "nothing refers to")
-	_, err = walk(ctx, func(context.Context, ids.ID) ([][]byte, error) { return nil, nil }, testChain, last)
+	_, err = walk(ctx, func(context.Context, ids.ID) ([][]byte, error) { return nil, nil }, testChain, last, "")
 	require.ErrorContains(t, err, "does not have it")
 	d.extra = nil
 	delete(d.vtxs, a)
-	_, err = walk(ctx, d.get, testChain, last)
+	_, err = walk(ctx, d.get, testChain, last, "")
 	require.ErrorContains(t, err, "no vertex")
+}
+
+// Vertex yZkMmUv7XboktWBbHBkWLHMCQuWWcTxPVquySGrADmz9uqnA6 claims the height of
+// one of its parents.
+func TestWalkWrongHeight(t *testing.T) {
+	d := newFakeDAG(t)
+	a := d.vertex(0, nil, d.tx(1, ids.Empty))
+	b := d.vertex(1, []ids.ID{a}, d.tx(2, ids.Empty))
+	c := d.vertex(1, []ids.ID{a, b}, d.tx(3, ids.Empty))
+	e := d.vertex(0, []ids.ID{c}, d.tx(4, ids.Empty))
+	dag, err := walk(context.Background(), d.get, testChain, d.vertex(9, []ids.ID{e}), "")
+	require.NoError(t, err)
+	require.Len(t, dag, 5)
+	for i, v := range dag {
+		require.EqualValues(t, i, v.height)
+		for _, p := range v.parents {
+			require.Less(t, int(p), i)
+		}
+	}
+}
+
+func TestWalkContinues(t *testing.T) {
+	ctx := context.Background()
+	d := newFakeDAG(t)
+	var last ids.ID
+	var parents []ids.ID
+	for h := range uint64(20) {
+		last = d.vertex(h, parents, d.tx(h, ids.Empty))
+		parents = []ids.ID{last}
+	}
+	want, err := walk(ctx, d.get, testChain, last, "")
+	require.NoError(t, err)
+
+	file := filepath.Join(t.TempDir(), "vertices")
+	requests := 0
+	get := func(limit int) ancestry {
+		requests = 0
+		return func(ctx context.Context, id ids.ID) ([][]byte, error) {
+			if requests == limit {
+				return nil, errors.New("node is gone")
+			}
+			requests++
+			return d.get(ctx, id)
+		}
+	}
+	_, err = walk(ctx, get(3), testChain, last, file) // 9 vertices
+	require.ErrorContains(t, err, "node is gone")
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	require.NoError(t, os.Truncate(file, info.Size()-5)) // the 9th is cut off
+
+	for _, n := range []int{4, 0} { // the other 12, then nothing
+		dag, err := walk(ctx, get(99), testChain, last, file)
+		require.NoError(t, err)
+		require.Equal(t, want, dag)
+		require.Equal(t, n, requests)
+	}
+
+	b, err := os.ReadFile(file)
+	require.NoError(t, err)
+	b[len(b)-1] ^= 1
+	require.NoError(t, os.WriteFile(file, b, 0o644))
+	_, err = walk(ctx, get(99), testChain, last, file)
+	require.Error(t, err, "changed content has another ID")
 }
 
 func TestDate(t *testing.T) {
@@ -191,7 +257,7 @@ func TestBackfill(t *testing.T) {
 	v = d.vertex(4, []ids.ID{v}, known)
 	v = d.vertex(5, []ids.ID{v})
 
-	run := func(dry bool) error { return backfill(ctx, conn, d.get, testChain, v, dry) }
+	run := func(dry bool) error { return backfill(ctx, conn, d.get, testChain, v, "", dry) }
 	require.ErrorContains(t, run(false), "transfers of another chain are missing")
 
 	insert := `INSERT INTO raw_blocks (chain_id, block_number, block_time, block_extra_data) VALUES (43114, ?, ?, ?)`

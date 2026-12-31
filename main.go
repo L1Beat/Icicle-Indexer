@@ -305,10 +305,12 @@ func main() {
 		Run: func(command *cobra.Command, args []string) {
 			peer, _ := command.Flags().GetString("peer")
 			dryRun, _ := command.Flags().GetBool("dry-run")
-			cmd.RunXChainBackfill(ctx, peer, dryRun)
+			file, _ := command.Flags().GetString("file")
+			cmd.RunXChainBackfill(ctx, peer, file, dryRun)
 		},
 	}
 	xchainBackfillCmd.Flags().String("peer", "", "The node's staking address (default: port 9651 of the P-Chain entry's host in config.yaml)")
+	xchainBackfillCmd.Flags().String("file", "x-chain-vertices.bin", "Where to save the vertices (about 5 GB), so the next run does not read them again. Delete it afterwards")
 	xchainBackfillCmd.Flags().Bool("dry-run", false, "Read and check everything, store nothing")
 
 	lendingRebackfillCmd := &cobra.Command{
