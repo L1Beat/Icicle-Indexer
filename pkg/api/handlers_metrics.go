@@ -743,7 +743,7 @@ type NetworkBurnedTotal struct {
 }
 
 // xChainFees formats an X-Chain fee sum, or returns nil while its history is
-// incomplete. x-chain-backfill works backwards, so it has reached the start once
+// incomplete. x-chain-backfill stores newest first, so it has reached the start once
 // there is a fee from the chain's first day, 22 September 2020.
 func xChainFees(first time.Time, fees uint64) *string {
 	if first.Unix() <= 0 || !first.Before(time.Date(2020, 9, 23, 0, 0, 0, 0, time.UTC)) {

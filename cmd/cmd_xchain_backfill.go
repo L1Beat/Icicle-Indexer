@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 	"log"
+	"net"
+	"net/url"
 
 	"icicle/pkg/chwrapper"
 	"icicle/pkg/xchain"
@@ -21,15 +23,17 @@ func primaryNodeURL(configs []ChainConfig) string {
 
 // RunXChainBackfill stores the X-Chain fees from before April 2023. The indexer
 // stores the later ones.
-func RunXChainBackfill(ctx context.Context, nodeURL, stateFile string) {
-	if nodeURL == "" {
+func RunXChainBackfill(ctx context.Context, peer string, dryRun bool) {
+	if peer == "" {
 		configs, err := LoadConfig("config.yaml")
 		if err != nil {
 			log.Fatalf("Failed to load config: %v", err)
 		}
-		if nodeURL = primaryNodeURL(configs); nodeURL == "" {
-			log.Fatal("No P-Chain (vm: p) entry found in config.yaml")
+		u, err := url.Parse(primaryNodeURL(configs))
+		if err != nil || u.Hostname() == "" {
+			log.Fatal("No P-Chain (vm: p) entry with a node URL found in config.yaml")
 		}
+		peer = net.JoinHostPort(u.Hostname(), "9651")
 	}
 	conn, err := chwrapper.Connect()
 	if err != nil {
@@ -39,7 +43,7 @@ func RunXChainBackfill(ctx context.Context, nodeURL, stateFile string) {
 	if err := chwrapper.CreateTables(conn); err != nil {
 		log.Fatalf("Failed to create tables: %v", err)
 	}
-	if err := xchain.Backfill(ctx, conn, xchain.NewClient(nodeURL), stateFile); err != nil {
-		log.Fatalf("x-chain-backfill: %v (run it again to continue)", err)
+	if err := xchain.Backfill(ctx, conn, peer, dryRun); err != nil {
+		log.Fatalf("x-chain-backfill: %v", err)
 	}
 }
