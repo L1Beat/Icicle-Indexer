@@ -156,21 +156,17 @@ func Decode(extData []byte, batch bool, avaxAssetID ids.ID) ([]Transfer, []Fee, 
 	if len(extData) == 0 {
 		return nil, nil, nil
 	}
-	txs, err := unmarshal(extData, batch)
+	txs, err := unmarshalAny(extData, batch)
 	if err != nil {
-		var err2 error
-		if txs, err2 = unmarshal(extData, !batch); err2 != nil {
-			return nil, nil, fmt.Errorf("%w: %v", ErrDecode, err)
-		}
+		return nil, nil, err
 	}
 	var out []Transfer
 	var fees []Fee
 	for i, tx := range txs {
-		raw, err := atomicCodec.Marshal(codecVersion, tx)
+		txID, err := tx.id()
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: re-marshal tx %d: %v", ErrDecode, i, err)
+			return nil, nil, err
 		}
-		txID := ids.ID(sha256.Sum256(raw))
 		var kind string
 		var consumed, produced uint64
 		switch u := tx.Unsigned.(type) {
@@ -215,6 +211,50 @@ func Decode(extData []byte, batch bool, avaxAssetID ids.ID) ([]Transfer, []Fee, 
 		}
 	}
 	return out, fees, nil
+}
+
+// Links returns the IDs of the block's export txs, and of the txs on other
+// chains whose outputs its import txs spend.
+func Links(extData []byte, batch bool) (exports, spent []ids.ID, err error) {
+	txs, err := unmarshalAny(extData, batch)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, tx := range txs {
+		switch u := tx.Unsigned.(type) {
+		case *UnsignedExportTx:
+			id, err := tx.id()
+			if err != nil {
+				return nil, nil, err
+			}
+			exports = append(exports, id)
+		case *UnsignedImportTx:
+			for _, in := range u.ImportedInputs {
+				spent = append(spent, in.TxID)
+			}
+		}
+	}
+	return exports, spent, nil
+}
+
+func (tx *signedTx) id() (ids.ID, error) {
+	raw, err := atomicCodec.Marshal(codecVersion, tx)
+	if err != nil {
+		return ids.Empty, fmt.Errorf("%w: re-marshal tx: %v", ErrDecode, err)
+	}
+	return sha256.Sum256(raw), nil
+}
+
+// unmarshalAny tries the expected format, then the other one.
+func unmarshalAny(b []byte, batch bool) ([]*signedTx, error) {
+	txs, err := unmarshal(b, batch)
+	if err != nil {
+		var err2 error
+		if txs, err2 = unmarshal(b, !batch); err2 != nil {
+			return nil, fmt.Errorf("%w: %v", ErrDecode, err)
+		}
+	}
+	return txs, nil
 }
 
 func unmarshal(b []byte, batch bool) ([]*signedTx, error) {

@@ -136,7 +136,7 @@ func burnPeriodStart(day time.Time, granularity string) time.Time {
 
 // handleBurnedSeries returns all AVAX burned on Avalanche per period.
 // @Summary Get network AVAX burned over time
-// @Description All AVAX burned across Avalanche per day, week or month, split by source like /metrics/burned/total: C-Chain transactions, C-Chain imports and exports, X-Chain transactions, P-Chain transactions and L1 validator fees. Amounts are nAVAX (1 nAVAX = 1e9 wei). Days are UTC, weeks start on Sunday. The series ends with the last complete day (through), so the latest week or month can be partial and the all-time total is slightly higher than the sum. X-Chain fees are null and not in the totals until their whole history is stored. Oldest first, periods without a burn are omitted. Cached for 5 minutes.
+// @Description All AVAX burned across Avalanche per day, week or month, split by source like /metrics/burned/total: C-Chain transactions, C-Chain imports and exports, X-Chain transactions, P-Chain transactions and L1 validator fees. Amounts are nAVAX (1 nAVAX = 1e9 wei). Days are UTC, weeks start on Sunday. The series ends with the last complete day (through), so the latest week or month can be partial and the all-time total is slightly higher than the sum. X-Chain fees are null and not in the totals until their whole history is stored. Before 25 April 2023 the X-Chain recorded no times: its totals are exact, but the days are worked out from transfers to and from the other chains. Oldest first, periods without a burn are omitted. Cached for 5 minutes.
 // @Tags Metrics - Fees
 // @Produce json
 // @Param granularity query string false "day, week, or month" default(day)

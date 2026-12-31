@@ -301,15 +301,15 @@ func main() {
 
 	xchainBackfillCmd := &cobra.Command{
 		Use:   "x-chain-backfill",
-		Short: "Store X-Chain fees from before April 2023 (resumable; the indexer stores the later ones)",
+		Short: "Store X-Chain fees from before April 2023 (the indexer stores the later ones)",
 		Run: func(command *cobra.Command, args []string) {
-			rpc, _ := command.Flags().GetString("rpc")
-			state, _ := command.Flags().GetString("state")
-			cmd.RunXChainBackfill(ctx, rpc, state)
+			peer, _ := command.Flags().GetString("peer")
+			dryRun, _ := command.Flags().GetBool("dry-run")
+			cmd.RunXChainBackfill(ctx, peer, dryRun)
 		},
 	}
-	xchainBackfillCmd.Flags().String("rpc", "", "Node base URL (default: the P-Chain entry in config.yaml)")
-	xchainBackfillCmd.Flags().String("state", "x-chain-backfill.json", "File that keeps the progress")
+	xchainBackfillCmd.Flags().String("peer", "", "The node's staking address (default: port 9651 of the P-Chain entry's host in config.yaml)")
+	xchainBackfillCmd.Flags().Bool("dry-run", false, "Read and check everything, store nothing")
 
 	lendingRebackfillCmd := &cobra.Command{
 		Use:   "lending-rebackfill",

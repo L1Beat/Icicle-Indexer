@@ -68,6 +68,20 @@ func TestDecode(t *testing.T) {
 	}
 }
 
+func TestLinks(t *testing.T) {
+	exports, spent, err := Links(fixture(t, "export_batch"), true)
+	if err != nil || len(spent) != 0 || len(exports) != 1 || exports[0].String() != "2Hc7QVHnktuR3MCbXPPu7NbgVakpmT2eq15SxcoPESu3QdT98h" {
+		t.Fatalf("export: %v %v %v", exports, spent, err)
+	}
+	exports, spent, err = Links(fixture(t, "import_single"), true)
+	if err != nil || len(exports) != 0 || len(spent) == 0 || spent[0] == ([32]byte{}) {
+		t.Fatalf("import: %v %v %v", exports, spent, err)
+	}
+	if _, _, err := Links([]byte{1, 2, 3}, true); err == nil {
+		t.Fatal("garbage must fail")
+	}
+}
+
 func TestDecodeSkipsOtherAssets(t *testing.T) {
 	got, fees, err := Decode(fixture(t, "import_batch"), true, [32]byte{1})
 	if err != nil || len(got) != 0 || len(fees) != 0 {

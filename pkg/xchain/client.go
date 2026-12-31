@@ -1,9 +1,8 @@
 // Package xchain indexes the transaction fees burned on the X-Chain.
 //
 // Since Cortina (25 April 2023) the X-Chain is a chain of blocks, which Sync
-// follows on our own node. Before that it was a DAG of vertices. A node keeps
-// those transactions but cannot list them, so Backfill takes their IDs from
-// Avalanche's Data API and reads the transactions from our node.
+// follows on our own node. Before that it was a DAG of vertices, which a node's
+// API cannot list. Backfill asks the node for them as another node would.
 package xchain
 
 import (
@@ -12,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -98,83 +96,62 @@ type Block struct {
 	Txs    []*Tx  `json:"txs"`
 }
 
-// Client reads the X-Chain from a node, and its old vertices from the Data API.
+// Client reads X-Chain blocks from a node's API.
 type Client struct {
 	rpcURL  string
-	dataURL string
 	http    *http.Client
 	backoff time.Duration // first wait before a retry, doubled each time
-
-	// Least time between two Data API requests. At 2.5 requests per second,
-	// half its documented limit, it blocked the server's IP for 24 hours.
-	dataInterval time.Duration
-	lastData     time.Time
 }
 
 // NewClient takes a node's base URL, such as http://127.0.0.1:9650.
 func NewClient(nodeURL string) *Client {
 	return &Client{
 		rpcURL:  strings.TrimRight(nodeURL, "/") + "/ext/bc/X",
-		dataURL: "https://glacier-api.avax.network/v1/networks/mainnet/blockchains/x-chain/vertices",
 		http:    &http.Client{Timeout: 30 * time.Second},
 		backoff: time.Second,
-
-		dataInterval: time.Second,
 	}
 }
 
-// do sends a request until it gets a 200, waiting longer after each failure.
-func (c *Client) do(ctx context.Context, method, url string, body []byte) ([]byte, error) {
+// post sends a request until it gets a 200, waiting longer after each failure.
+func (c *Client) post(ctx context.Context, body []byte) ([]byte, error) {
 	const attempts = 7
 	wait := c.backoff
 	for i := 1; ; i++ {
-		b, retryAfter, err := c.once(ctx, method, url, body)
+		b, err := c.once(ctx, body)
 		if err == nil {
 			return b, nil
 		}
 		if i == attempts || ctx.Err() != nil {
 			return nil, err
 		}
-		if retryAfter > time.Minute {
-			slog.Warn("X-Chain request refused, waiting", "wait", retryAfter, "error", err)
-		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(max(wait, retryAfter)):
+		case <-time.After(wait):
 		}
 		wait *= 2
 	}
 }
 
-func (c *Client) once(ctx context.Context, method, url string, body []byte) ([]byte, time.Duration, error) {
-	if method == http.MethodGet { // the Data API, retries included
-		select {
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
-		case <-time.After(time.Until(c.lastData.Add(c.dataInterval))):
-		}
-		c.lastData = time.Now()
-	}
-	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+func (c *Client) once(ctx context.Context, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.rpcURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		secs, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return nil, time.Duration(secs) * time.Second, fmt.Errorf("%s: HTTP %d: %.200s", url, resp.StatusCode, b)
+		return nil, fmt.Errorf("%s: HTTP %d: %.200s", c.rpcURL, resp.StatusCode, b)
 	}
-	return b, 0, nil
+	return b, nil
 }
 
 func (c *Client) call(ctx context.Context, method string, params, result any) error {
@@ -182,7 +159,7 @@ func (c *Client) call(ctx context.Context, method string, params, result any) er
 	if err != nil {
 		return err
 	}
-	b, err := c.do(ctx, http.MethodPost, c.rpcURL, body)
+	b, err := c.post(ctx, body)
 	if err != nil {
 		return err
 	}
@@ -223,51 +200,4 @@ func (c *Client) Block(ctx context.Context, height uint64) (*Block, error) {
 		return nil, fmt.Errorf("avm.getBlockByHeight %d: unexpected answer", height)
 	}
 	return r.Block, nil
-}
-
-// Tx reads one transaction.
-func (c *Client) Tx(ctx context.Context, id string) (*Tx, error) {
-	var r struct {
-		Tx *Tx `json:"tx"`
-	}
-	if err := c.call(ctx, "avm.getTx", map[string]string{"txID": id, "encoding": "json"}, &r); err != nil {
-		return nil, err
-	}
-	if r.Tx == nil || r.Tx.ID != id {
-		return nil, fmt.Errorf("avm.getTx %s: unexpected answer", id)
-	}
-	return r.Tx, nil
-}
-
-type vertex struct {
-	Time    int64    `json:"vertexTimestamp"`
-	TxCount int      `json:"txCount"`
-	Txs     []string `json:"transactions"`
-}
-
-type vertexPage struct {
-	Vertices []vertex `json:"vertices"`
-	Next     string   `json:"nextPageToken"`
-}
-
-// vertices lists a page of vertices, newest first. An empty token starts over.
-func (c *Client) vertices(ctx context.Context, token string) (*vertexPage, error) {
-	url := c.dataURL + "?pageSize=100"
-	if token != "" {
-		url += "&pageToken=" + token
-	}
-	b, err := c.do(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	var p vertexPage
-	if err := json.Unmarshal(b, &p); err != nil {
-		return nil, fmt.Errorf("vertices: %w", err)
-	}
-	for _, v := range p.Vertices {
-		if v.TxCount != len(v.Txs) || v.Time == 0 {
-			return nil, fmt.Errorf("vertices: incomplete vertex in page %q", token)
-		}
-	}
-	return &p, nil
 }

@@ -330,16 +330,19 @@ WHERE net > 0;
 -- Transaction fees burned on the X-Chain, one row per transaction that paid one:
 -- AVAX in less AVAX out. The indexer follows the blocks. Transactions from
 -- before the X-Chain had blocks (25 April 2023) come from x-chain-backfill and
--- have block_number 0. Such a transaction can be stored more than once with
--- different times, so the key is only tx_id, and the row stored last wins.
+-- have block_number 0. The chain has no times for those, so theirs are worked out
+-- from transfers to and from the other chains and time_estimated is set. A few
+-- have the exact time from another source. The row stored last wins.
 CREATE TABLE IF NOT EXISTS x_chain_tx_fees (
     block_number UInt64,
     block_time DateTime64(3, 'UTC'),
     tx_id String,
     tx_type LowCardinality(String),
-    fee UInt64  -- nAVAX
+    fee UInt64,  -- nAVAX
+    time_estimated Bool DEFAULT false
 ) ENGINE = ReplacingMergeTree
 ORDER BY tx_id;
+ALTER TABLE x_chain_tx_fees ADD COLUMN IF NOT EXISTS time_estimated Bool DEFAULT false;
 
 -- L1 Validator State table - tracks current state of L1 validators
 CREATE TABLE IF NOT EXISTS l1_validator_state (
