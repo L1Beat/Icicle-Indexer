@@ -1,11 +1,16 @@
 package xchain
 
 import (
+	"bufio"
+	"cmp"
 	"container/heap"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +19,7 @@ import (
 	"github.com/ava-labs/avalanchego/ids"
 	"github.com/ava-labs/avalanchego/snow/engine/avalanche/vertex"
 	"github.com/ava-labs/avalanchego/upgrade"
+	"github.com/ava-labs/avalanchego/utils/constants"
 	"github.com/ava-labs/avalanchego/vms/avm/fxs"
 	"github.com/ava-labs/avalanchego/vms/avm/txs"
 	"github.com/ava-labs/avalanchego/vms/components/avax"
@@ -48,7 +54,7 @@ type dagVertex struct {
 
 type wanted struct {
 	id    ids.ID
-	child uint64 // height of the vertex that names it as a parent
+	child uint64 // claimed height of the vertex that names it as a parent
 }
 
 // wantedHeap returns the vertex closest to the end of the DAG first. Answers
@@ -69,7 +75,8 @@ func (h *wantedHeap) Pop() any {
 // walk reads the whole DAG below the vertex that ended it, oldest vertex first.
 // A vertex's ID is the hash of its content, which has its parents' IDs, so the
 // ID it starts from proves that everything it returns is genuine and complete.
-func walk(ctx context.Context, get ancestry, chainID, last ids.ID) ([]dagVertex, error) {
+// It saves what it reads in file, if given, and continues from there next time.
+func walk(ctx context.Context, get ancestry, chainID, last ids.ID, file string) ([]dagVertex, error) {
 	parser, err := txs.NewParser([]fxs.Fx{&secp256k1fx.Fx{}, &nftfx.Fx{}, &propertyfx.Fx{}})
 	if err != nil {
 		return nil, err
@@ -84,6 +91,64 @@ func walk(ctx context.Context, get ancestry, chainID, last ids.ID) ([]dagVertex,
 	want := &wantedHeap{{id: last}}
 	have[last] = -1
 	requests, nTxs, start, logged := 0, 0, time.Now(), 0
+	progress := func() {
+		if len(all)-logged >= 100_000 {
+			logged = len(all)
+			slog.Info("x-chain-backfill: reading", "vertices", len(all), "txs", nTxs, "requests", requests, "took", time.Since(start).Round(time.Second))
+		}
+	}
+	// add keeps a vertex, unless it already has it.
+	add := func(b []byte) (bool, error) {
+		v, err := vertex.Parse(b)
+		if err != nil {
+			return false, err
+		}
+		at, named := have[v.ID()]
+		if !named {
+			return false, fmt.Errorf("vertex %s, which nothing refers to", v.ID())
+		}
+		if at >= 0 {
+			return false, nil
+		}
+		if v.ChainID() != chainID {
+			return false, fmt.Errorf("vertex %s is of chain %s", v.ID(), v.ChainID())
+		}
+		r := read{id: v.ID(), parentIDs: v.ParentIDs()}
+		for _, raw := range v.Txs() {
+			tx, err := parser.ParseTx(raw)
+			if err != nil {
+				return false, fmt.Errorf("vertex %s: %w", v.ID(), err)
+			}
+			t, err := newDagTx(tx)
+			if err != nil {
+				return false, err
+			}
+			r.txs = append(r.txs, t)
+		}
+		nTxs += len(r.txs)
+		have[r.id] = int32(len(all))
+		all = append(all, r)
+		for _, p := range r.parentIDs {
+			if _, ok := have[p]; !ok {
+				have[p] = -1
+				heap.Push(want, wanted{p, v.Height()})
+			}
+		}
+		progress()
+		return true, nil
+	}
+
+	var saved *os.File
+	if file != "" {
+		if saved, err = os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+			return nil, err
+		}
+		defer saved.Close()
+		if err := readSaved(ctx, saved, add); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		slog.Info("x-chain-backfill: read saved vertices", "file", file, "vertices", len(all))
+	}
 	for want.Len() > 0 {
 		next := heap.Pop(want).(wanted)
 		if have[next.id] >= 0 {
@@ -94,66 +159,56 @@ func walk(ctx context.Context, get ancestry, chainID, last ids.ID) ([]dagVertex,
 			return nil, err
 		}
 		requests++
+		var added []byte
 		for _, b := range containers {
-			v, err := vertex.Parse(b)
+			ok, err := add(b)
 			if err != nil {
 				return nil, fmt.Errorf("answer for %s: %w", next.id, err)
 			}
-			at, named := have[v.ID()]
-			if !named {
-				return nil, fmt.Errorf("answer for %s has %s, which nothing refers to", next.id, v.ID())
-			}
-			if at >= 0 {
-				continue
-			}
-			if v.ChainID() != chainID {
-				return nil, fmt.Errorf("vertex %s is of chain %s", v.ID(), v.ChainID())
-			}
-			r := read{id: v.ID(), parentIDs: v.ParentIDs()}
-			r.height = v.Height()
-			for _, raw := range v.Txs() {
-				tx, err := parser.ParseTx(raw)
-				if err != nil {
-					return nil, fmt.Errorf("vertex %s: %w", v.ID(), err)
-				}
-				t, err := newDagTx(tx)
-				if err != nil {
-					return nil, err
-				}
-				r.txs = append(r.txs, t)
-			}
-			nTxs += len(r.txs)
-			have[r.id] = int32(len(all))
-			all = append(all, r)
-			for _, p := range r.parentIDs {
-				if _, ok := have[p]; !ok {
-					have[p] = -1
-					heap.Push(want, wanted{p, r.height})
-				}
+			if ok {
+				added = append(binary.BigEndian.AppendUint32(added, uint32(len(b))), b...)
 			}
 		}
 		if have[next.id] < 0 {
 			return nil, fmt.Errorf("answer for %s does not have it", next.id)
 		}
-		if len(all)-logged >= 100_000 {
-			logged = len(all)
-			slog.Info("x-chain-backfill: reading", "vertices", len(all), "txs", nTxs, "requests", requests, "took", time.Since(start).Round(time.Second))
+		if saved != nil {
+			if _, err := saved.Write(added); err != nil {
+				return nil, err
+			}
 		}
 	}
 
-	// Oldest first. A vertex is always higher than its parents.
+	// The height in a vertex is only what its creator claimed, and some are
+	// wrong. Work it out from the parents.
+	known := make([]bool, len(all))
+	for i := range all {
+		for stack := []int32{int32(i)}; len(stack) > 0; {
+			at := stack[len(stack)-1]
+			var height uint64
+			ready := true
+			for _, id := range all[at].parentIDs {
+				if p := have[id]; known[p] {
+					height = max(height, all[p].height+1)
+				} else {
+					ready = false
+					stack = append(stack, p)
+				}
+			}
+			if ready {
+				all[at].height, known[at] = height, true
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+
+	// Oldest first.
 	order := make([]int32, len(all))
 	for i := range order {
 		order[i] = int32(i)
 	}
 	slices.SortFunc(order, func(a, b int32) int {
-		if all[a].height != all[b].height {
-			if all[a].height < all[b].height {
-				return -1
-			}
-			return 1
-		}
-		return all[a].id.Compare(all[b].id)
+		return cmp.Or(cmp.Compare(all[a].height, all[b].height), all[a].id.Compare(all[b].id))
 	})
 	for pos, i := range order {
 		have[all[i].id] = int32(pos)
@@ -162,14 +217,46 @@ func walk(ctx context.Context, get ancestry, chainID, last ids.ID) ([]dagVertex,
 	for pos, i := range order {
 		dag[pos] = all[i].dagVertex
 		for _, p := range all[i].parentIDs {
-			if have[p] >= int32(pos) {
-				return nil, fmt.Errorf("vertex %s is not higher than its parent %s", all[i].id, p)
-			}
 			dag[pos].parents = append(dag[pos].parents, have[p])
 		}
 	}
 	slog.Info("x-chain-backfill: read the whole DAG", "vertices", len(dag), "txs", nTxs, "requests", requests, "took", time.Since(start).Round(time.Second))
 	return dag, nil
+}
+
+// readSaved adds the vertices in f, each after its length, and leaves f ready
+// for more. It drops a last one that was not written completely.
+func readSaved(ctx context.Context, f *os.File, add func([]byte) (bool, error)) error {
+	in := bufio.NewReaderSize(f, 1<<20)
+	var end int64
+	for ctx.Err() == nil {
+		var size [4]byte
+		_, err := io.ReadFull(in, size[:])
+		var b []byte
+		if err == nil {
+			n := binary.BigEndian.Uint32(size[:])
+			if n > constants.DefaultMaxMessageSize {
+				return fmt.Errorf("damaged at byte %d", end)
+			}
+			b = make([]byte, n)
+			_, err = io.ReadFull(in, b)
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			if err := f.Truncate(end); err != nil {
+				return err
+			}
+			_, err := f.Seek(end, io.SeekStart)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := add(b); err != nil {
+			return err
+		}
+		end += int64(len(size) + len(b))
+	}
+	return ctx.Err()
 }
 
 func newDagTx(tx *txs.Tx) (dagTx, error) {
@@ -359,16 +446,16 @@ type exactRow struct {
 // Backfill stores the fees from before the X-Chain had blocks. It reads them
 // all before it stores any, newest first, so the API does not take a part for
 // the whole. It can run again: rows replace each other.
-func Backfill(ctx context.Context, conn driver.Conn, peerAddress string, dryRun bool) error {
+func Backfill(ctx context.Context, conn driver.Conn, peerAddress, file string, dryRun bool) error {
 	c, err := newPeerClient(peerAddress)
 	if err != nil {
 		return err
 	}
 	defer c.close()
-	return backfill(ctx, conn, c.ancestors, mainnetXChainID, upgrade.Mainnet.CortinaXChainStopVertexID, dryRun)
+	return backfill(ctx, conn, c.ancestors, mainnetXChainID, upgrade.Mainnet.CortinaXChainStopVertexID, file, dryRun)
 }
 
-func backfill(ctx context.Context, conn driver.Conn, get ancestry, chainID, last ids.ID, dryRun bool) error {
+func backfill(ctx context.Context, conn driver.Conn, get ancestry, chainID, last ids.ID, file string, dryRun bool) error {
 	l, err := readLinks(ctx, conn)
 	if err != nil {
 		return err
@@ -377,7 +464,7 @@ func backfill(ctx context.Context, conn driver.Conn, get ancestry, chainID, last
 	if err != nil {
 		return err
 	}
-	dag, err := walk(ctx, get, chainID, last)
+	dag, err := walk(ctx, get, chainID, last, file)
 	if err != nil {
 		return err
 	}
