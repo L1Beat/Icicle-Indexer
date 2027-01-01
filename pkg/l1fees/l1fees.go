@@ -140,11 +140,13 @@ func Load(ctx context.Context, conn driver.Conn, pchainID uint32) ([]Validator, 
 			WHERE p_chain_id = @chain AND weight = 0
 		) e
 		LEFT JOIN (
-			SELECT validation_id, any(subnet_id) AS subnet_id, any(node_id) AS node_id
+			SELECT validation_id, anyIf(subnet_id, subnet_id != '') AS subnet_id, anyIf(node_id, node_id != '') AS node_id
 			FROM (
 				SELECT validation_id, subnet_id, node_id FROM l1_validator_history WHERE p_chain_id = @chain
 				UNION ALL
 				SELECT validation_id, subnet_id, node_id FROM l1_validator_state WHERE p_chain_id = @chain
+				UNION ALL
+				SELECT validation_id, subnet_id, node_id FROM l1_validator_balance_txs WHERE p_chain_id = @chain
 			)
 			GROUP BY validation_id
 		) v ON v.validation_id = e.id

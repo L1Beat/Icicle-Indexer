@@ -166,7 +166,7 @@ func InsertL1ValidatorBalanceTxs(ctx context.Context, conn clickhouse.Conn, txs 
 	return chwrapper.RetryableBatchSend(batch)
 }
 
-// UpdatePerValidatorFeeStats writes the deposits, refund and fees of each L1
+// UpdatePerValidatorFeeStats writes the deposits, refund, balance and fees of each L1
 // validator to l1_validator_state.
 func UpdatePerValidatorFeeStats(ctx context.Context, conn clickhouse.Conn, pchainID uint32, validators []l1fees.Validator) error {
 	ctx, cancel := chwrapper.ReadContext(ctx)
@@ -219,7 +219,10 @@ func UpdatePerValidatorFeeStats(ctx context.Context, conn clickhouse.Conn, pchai
 			continue
 		}
 
-		f := fees[validationID]
+		f, ok := fees[validationID]
+		if ok {
+			balance = f.Balance // from the same moment as the fees, so the row adds up
+		}
 		err = batch.Append(
 			subnetID, validationID, nodeID, balance, weight,
 			startTime, endTime, uptime, active, now, pchainID,
