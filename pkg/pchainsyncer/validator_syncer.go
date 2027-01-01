@@ -248,21 +248,9 @@ func (vs *ValidatorSyncer) syncOnce(ctx context.Context) error {
 		slog.Warn("Failed to sync L1 validator weight transactions", "error", err)
 	}
 
-	// Step 10: Calculate and update L1 fee statistics
-	feeStats, err := CalculateL1FeeStats(ctx, vs.conn, vs.config.PChainID)
-	if err != nil {
-		slog.Warn("Failed to calculate L1 fee stats", "error", err)
-	} else if len(feeStats) > 0 {
-		if err := InsertL1FeeStats(ctx, vs.conn, feeStats); err != nil {
-			slog.Warn("Failed to insert L1 fee stats", "error", err)
-		} else {
-			slog.Info("Updated fee stats for L1 subnets", "count", len(feeStats))
-		}
-	}
-
-	// Step 11: Update per-validator fee statistics
-	if err := UpdatePerValidatorFeeStats(ctx, vs.conn, vs.config.PChainID); err != nil {
-		slog.Warn("Failed to update per-validator fee stats", "error", err)
+	// Step 10: Update the fee statistics of the L1s and their validators
+	if err := updateL1Fees(ctx, vs.conn, vs.config.PChainID); err != nil {
+		slog.Warn("Failed to update L1 fee stats", "error", err)
 	}
 
 	// Step 12: Take today's validator-count snapshot if not yet taken (cheap
