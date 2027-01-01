@@ -46,7 +46,7 @@ func TestUpdateL1FeesAgainstClickHouse(t *testing.T) {
 			('t', 'IncreaseL1ValidatorBalance', 3, '2026-11-02 00:00:00', 0, '{"validationID":"a","balance":5120}')`,
 		`INSERT INTO l1_validator_weight_txs (validation_id, tx_id, weight, block_number, block_time, p_chain_id) VALUES ('b', 'w', 0, 4, '2026-11-01 00:01:40', 0)`,
 		`INSERT INTO l1_validator_state (validation_id, subnet_id, node_id, weight, balance, active, start_time, last_updated, p_chain_id) VALUES
-			('a', 's1', 'n1', 7, 0, false, '2026-11-01 00:00:00', '2026-11-03 00:00:00', 0), ('b', 's1', 'n2', 8, 77, false, '2026-11-01 00:00:00', '2026-11-03 00:00:00', 0)`,
+			('a', 's1', 'n1', 7, 0, false, '2026-11-01 00:00:00', '2026-11-03 00:00:00', 0), ('b', 's1', 'n2', 8, 0, false, '2026-11-01 00:00:00', '2026-11-03 00:00:00', 0)`,
 	} {
 		require.NoError(t, conn.Exec(ctx, q))
 	}
@@ -62,4 +62,15 @@ func TestUpdateL1FeesAgainstClickHouse(t *testing.T) {
 		SELECT (validation_id, weight, initial_deposit, total_topups, refund_amount, balance, fees_paid) AS r
 		FROM l1_validator_state FINAL ORDER BY validation_id)`).Scan(&got))
 	require.Equal(t, `[('a',7,51200,5120,0,0,56320),('b',8,512000,0,460800,0,51200)]`, got)
+
+	// Both still have funds in the replay. "gone" left, but its removal is not indexed.
+	require.NoError(t, conn.Exec(ctx, `INSERT INTO l1_validator_history (validation_id, subnet_id, node_id, created_block, created_time, initial_balance) VALUES
+		('gone', 's1', 'n4', 5, '2026-11-01 00:00:00', 1000000000000000), ('here', 's1', 'n5', 5, '2026-11-01 00:00:00', 1000000000000000)`))
+	require.NoError(t, conn.Exec(ctx, `INSERT INTO l1_validator_state (validation_id, subnet_id, node_id, balance, active, last_updated) VALUES
+		('gone', 's1', 'n4', 0, false, '2026-11-03 00:00:00'), ('here', 's1', 'n5', 1, true, '2026-11-03 00:00:00')`))
+	require.NoError(t, updateL1Fees(ctx, conn, 0))
+	require.NoError(t, conn.QueryRow(ctx, `SELECT toString(groupArray(r)) FROM (
+		SELECT (validation_id, balance > 1, initial_deposit = balance + fees_paid) AS r
+		FROM l1_validator_state FINAL WHERE validation_id IN ('gone', 'here') ORDER BY validation_id)`).Scan(&got))
+	require.Equal(t, `[('gone',0,0),('here',1,1)]`, got)
 }

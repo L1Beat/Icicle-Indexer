@@ -220,8 +220,10 @@ func UpdatePerValidatorFeeStats(ctx context.Context, conn clickhouse.Conn, pchai
 		}
 
 		f, ok := fees[validationID]
-		if ok {
-			balance = f.Balance // from the same moment as the fees, so the row adds up
+		// From the same moment as the fees, so the row adds up. An inactive validator
+		// keeps its 0: its removal may not be indexed yet.
+		if ok && active {
+			balance = f.Balance
 		}
 		err = batch.Append(
 			subnetID, validationID, nodeID, balance, weight,
