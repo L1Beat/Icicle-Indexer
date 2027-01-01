@@ -1,11 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"icicle/pkg/pchainrpc"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -676,7 +678,7 @@ func (s *Server) handleGetValidator(w http.ResponseWriter, r *http.Request) {
 
 // handleValidatorDeposits returns deposit transactions for a validator
 // @Summary Get validator deposits
-// @Description Get balance transactions (deposits, topups, refunds) for a validator
+// @Description Transactions that changed an L1 validator's balance, newest first: its first deposit, top-ups, and the refund when it was removed or disabled. Amounts are nAVAX. A refund is what was left after the fees. Cached for 5 minutes.
 // @Tags Data - Validators
 // @Produce json
 // @Param id path string true "Validation ID or Node ID"
@@ -692,68 +694,41 @@ func (s *Server) handleValidatorDeposits(w http.ResponseWriter, r *http.Request)
 	wantCount := getCountParam(r)
 	id := r.PathValue("id")
 
-	fetchLimit := limit + 1
-
-	var query string
-	var args []interface{}
-
-	if cursor != nil {
-		cond, cursorArgs := cursor.condition("block_number", "tx_id")
-		query = `
-			SELECT tx_id, tx_type, block_number, block_time, amount
-			FROM l1_validator_balance_txs FINAL
-			WHERE (validation_id = ? OR node_id = ?) AND ` + cond + `
-			ORDER BY block_number DESC, tx_id
-			LIMIT ?
-		`
-		args = append(append([]interface{}{id, id}, cursorArgs...), fetchLimit)
-	} else {
-		query = `
-			SELECT tx_id, tx_type, block_number, block_time, amount
-			FROM l1_validator_balance_txs FINAL
-			WHERE validation_id = ? OR node_id = ?
-			ORDER BY block_number DESC, tx_id
-			LIMIT ? OFFSET ?
-		`
-		args = []interface{}{id, id, fetchLimit, offset}
-	}
-
-	rows, err := s.conn.Query(ctx, query, args...)
+	validators, err := s.l1Validators(ctx)
 	if err != nil {
 		writeInternalError(w, err.Error())
 		return
 	}
-	defer rows.Close()
-
-	deposits := []ValidatorDeposit{}
-	for rows.Next() {
-		var d ValidatorDeposit
-		if err := rows.Scan(&d.TxID, &d.TxType, &d.BlockNumber, &d.BlockTime, &d.Amount); err != nil {
-			writeInternalError(w, err.Error())
-			return
+	all := []ValidatorDeposit{}
+	for _, v := range validators {
+		if v.ValidationID != id && v.NodeID != id {
+			continue
 		}
-		deposits = append(deposits, d)
+		for _, e := range v.History {
+			all = append(all, ValidatorDeposit{TxID: e.TxID, TxType: e.TxType, BlockNumber: e.Block, BlockTime: time.Unix(e.Time, 0).UTC(), Amount: e.Amount})
+		}
 	}
-	if err := rows.Err(); err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
+	slices.SortFunc(all, func(a, b ValidatorDeposit) int {
+		return cmp.Or(cmp.Compare(b.BlockNumber, a.BlockNumber), cmp.Compare(a.TxID, b.TxID))
+	})
 
-	deposits, hasMore := trimResults(deposits, limit)
+	var rest []ValidatorDeposit
+	if cursor != nil {
+		rest = slices.DeleteFunc(slices.Clone(all), func(d ValidatorDeposit) bool {
+			return d.BlockNumber > cursor.BlockNumber || d.BlockNumber == cursor.BlockNumber && (cursor.TxID == "" || d.TxID <= cursor.TxID)
+		})
+	} else {
+		rest = all[min(offset, len(all)):]
+	}
+	deposits, hasMore := trimResults(rest, limit)
 
 	meta := &Meta{Limit: limit, Offset: offset, HasMore: hasMore}
-	if hasMore && len(deposits) > 0 {
+	if hasMore {
 		last := deposits[len(deposits)-1]
 		meta.NextCursor = cursorBlockTxID(last.BlockNumber, last.TxID)
 	}
-
 	if wantCount {
-		var total int64
-		_ = s.conn.QueryRow(ctx, `
-			SELECT toInt64(count()) FROM l1_validator_balance_txs FINAL
-			WHERE validation_id = ? OR node_id = ?
-		`, id, id).Scan(&total)
-		meta.Total = total
+		meta.Total = int64(len(all))
 	}
 
 	writeJSON(w, http.StatusOK, Response{

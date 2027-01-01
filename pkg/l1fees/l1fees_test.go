@@ -20,6 +20,21 @@ func TestReplay(t *testing.T) {
 		// The rest of 9 nAVAX is not refunded: it was gone before the removal.
 		{ValidationID: "rest", Time: 100, Amount: 2*Rate + 9}, ev("rest", 110, Removal, 0),
 	}, 1000)
+	history := map[string][]uint64{}
+	for i, v := range got {
+		for _, e := range v.History {
+			require.Equal(t, v.ValidationID, e.ValidationID)
+			history[v.ValidationID] = append(history[v.ValidationID], e.Amount)
+		}
+		got[i].History = nil
+	}
+	require.Equal(t, map[string][]uint64{
+		"dry":     {50 * Rate, 10 * Rate, 10 * Rate},
+		"removed": {1000 * Rate, 970 * Rate, 5 * Rate}, // the refund is worked out
+		"running": {1000 * Rate},
+		"tiny":    {1, 7 * Rate},
+		"rest":    {2*Rate + 9}, // no refund
+	}, history)
 	require.Equal(t, []Validator{
 		{ValidationID: "dry", InitialDeposit: 50 * Rate, TopUps: 20 * Rate, Deposits: 3, Spans: []Span{{100, 150}, {500, 520}}},
 		{ValidationID: "removed", InitialDeposit: 1000 * Rate, TopUps: 5 * Rate, Refunded: 970 * Rate, Deposits: 2, Spans: []Span{{100, 130}, {200, 205}}},

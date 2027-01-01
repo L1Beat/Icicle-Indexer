@@ -625,7 +625,8 @@ CREATE TABLE IF NOT EXISTS stablecoin_metrics (
 ORDER BY (chain_id, token, metric_name, granularity, period)
 PARTITION BY (chain_id, toYYYYMM(period));
 
--- L1 Validator Refunds table - tracks refunds when validators are disabled
+-- L1 Validator Refunds table - estimated refunds. Not written or read any more, see
+-- pkg/l1fees
 CREATE TABLE IF NOT EXISTS l1_validator_refunds (
     -- Identifiers
     tx_id String,  -- DisableL1Validator transaction ID
