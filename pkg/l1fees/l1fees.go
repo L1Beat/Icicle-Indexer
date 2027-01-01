@@ -26,9 +26,12 @@ const (
 	Removal // refunds what is left
 )
 
-// Event changes a validator's balance.
+// Event is a transaction that changes a validator's balance. For a removal,
+// Replay works out the amount.
 type Event struct {
 	SubnetID, ValidationID, NodeID string
+	TxID, TxType                   string
+	Block                          uint64
 	Time                           int64
 	Kind                           Kind
 	Amount                         uint64
@@ -47,6 +50,7 @@ type Validator struct {
 	Refunded, Balance              uint64
 	Deposits                       uint32 // number of deposits
 	Spans                          []Span
+	History                        []Event // without those of 0 AVAX
 }
 
 // Fees is everything the validator deposited that it neither got back nor still
@@ -69,6 +73,9 @@ func Replay(events []Event, now int64) []Validator {
 		v := &validators[len(validators)-1]
 		switch e.Kind {
 		case Removal:
+			if e.Amount = v.Balance; e.Amount > 0 {
+				v.History = append(v.History, e)
+			}
 			v.Refunded += v.Balance
 			v.Balance = 0
 			continue
@@ -76,6 +83,9 @@ func Replay(events []Event, now int64) []Validator {
 			v.InitialDeposit += e.Amount
 		case TopUp:
 			v.TopUps += e.Amount
+		}
+		if e.Amount > 0 {
+			v.History = append(v.History, e)
 		}
 		v.Deposits++
 		v.Balance += e.Amount
@@ -119,23 +129,23 @@ func (s Span) EachDay(f func(day time.Time, seconds uint64)) {
 // a second, so events are ordered by block, and a removal comes last in its block.
 func Load(ctx context.Context, conn driver.Conn, pchainID uint32) ([]Validator, error) {
 	rows, err := conn.Query(ctx, `
-		SELECT v.subnet_id, e.id, v.node_id, e.t, e.kind, e.amount
+		SELECT v.subnet_id, e.id, v.node_id, e.tx, e.type, e.block, e.t, e.kind, e.amount
 		FROM (
-			SELECT validation_id AS id, created_block AS block, toInt64(toUnixTimestamp(created_time)) AS t, toUInt8(0) AS kind, initial_balance AS amount
+			SELECT validation_id AS id, created_tx_id AS tx, toString(created_tx_type) AS type, created_block AS block, toInt64(toUnixTimestamp(created_time)) AS t, toUInt8(0) AS kind, initial_balance AS amount
 			FROM (
-				SELECT validation_id, created_block, created_time, initial_balance FROM l1_validator_history WHERE p_chain_id = @chain
+				SELECT validation_id, created_tx_id, created_tx_type, created_block, created_time, initial_balance FROM l1_validator_history WHERE p_chain_id = @chain
 				UNION ALL
-				SELECT validation_id, block_number, block_time, amount FROM l1_validator_balance_txs
+				SELECT validation_id, tx_id, tx_type, block_number, block_time, amount FROM l1_validator_balance_txs
 				WHERE p_chain_id = @chain AND tx_type IN ('ConvertSubnetToL1', 'RegisterL1Validator')
 			)
 			LIMIT 1 BY validation_id
 			UNION ALL
-			SELECT toString(tx_data.validationID), block_number, toInt64(toUnixTimestamp(block_time)), if(tx_type = 'DisableL1Validator', 2, 1), toUInt64OrZero(toString(tx_data.balance))
+			SELECT toString(tx_data.validationID), tx_id, toString(tx_type), block_number, toInt64(toUnixTimestamp(block_time)), if(tx_type = 'DisableL1Validator', 2, 1), toUInt64OrZero(toString(tx_data.balance))
 			FROM p_chain_txs
 			WHERE p_chain_id = @chain AND tx_type IN ('IncreaseL1ValidatorBalance', 'DisableL1Validator')
 			LIMIT 1 BY tx_id
 			UNION ALL
-			SELECT validation_id, block_number, toInt64(toUnixTimestamp(block_time)), 2, 0
+			SELECT validation_id, tx_id, 'SetL1ValidatorWeight', block_number, toInt64(toUnixTimestamp(block_time)), 2, 0
 			FROM l1_validator_weight_txs FINAL
 			WHERE p_chain_id = @chain AND weight = 0
 		) e
@@ -160,7 +170,7 @@ func Load(ctx context.Context, conn driver.Conn, pchainID uint32) ([]Validator, 
 	for rows.Next() {
 		var e Event
 		var kind uint8
-		if err := rows.Scan(&e.SubnetID, &e.ValidationID, &e.NodeID, &e.Time, &kind, &e.Amount); err != nil {
+		if err := rows.Scan(&e.SubnetID, &e.ValidationID, &e.NodeID, &e.TxID, &e.TxType, &e.Block, &e.Time, &kind, &e.Amount); err != nil {
 			return nil, fmt.Errorf("scan L1 validator deposit: %w", err)
 		}
 		e.Kind = Kind(kind)

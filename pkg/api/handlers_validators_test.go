@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"strings"
@@ -11,6 +13,8 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"icicle/pkg/l1fees"
 )
 
 var validatorColumns = []string{"subnet_id", "validation_id", "node_id", "balance", "weight", "start_time", "end_time", "uptime_percentage", "active", "initial_deposit", "total_topups", "refund_amount", "fees_paid", "created_tx_id", "created_tx_type", "created_block", "created_time", "bls_public_key", "remaining_balance_owner", "primary_stake", "primary_uptime"}
@@ -306,27 +310,42 @@ func TestHandleGetValidator_LegacySubnetEnriched(t *testing.T) {
 	AssertJSONResponse(t, w, http.StatusOK)
 }
 
-func TestHandleValidatorDeposits_Success(t *testing.T) {
-	mock := &MockConn{
-		QueryFunc: func(ctx context.Context, query string, args ...interface{}) (driver.Rows, error) {
-			return NewMockRows(
-				[]string{"tx_id", "tx_type", "block_number", "block_time", "amount"},
-				[][]interface{}{
-					{"tx123", "IncreaseL1ValidatorBalanceTx", uint64(12345678), time.Now(), uint64(10000000000)},
-				},
-			), nil
-		},
+func TestHandleValidatorDeposits(t *testing.T) {
+	ev := func(tx string, block uint64) l1fees.Event {
+		return l1fees.Event{TxID: tx, TxType: "IncreaseL1ValidatorBalance", Block: block, Time: 1700000000, Amount: block}
 	}
-
-	server := NewTestServer(mock)
-	w := MakeRequest(t, server, "GET", "/api/v1/data/validators/2ZW6HUePB456/deposits")
-
-	AssertJSONResponse(t, w, http.StatusOK)
-	AssertCORSHeaders(t, w)
-
-	resp := ParseResponse[Response](t, w)
-	require.NotNil(t, resp.Data)
-	require.NotNil(t, resp.Meta)
+	server := NewTestServer(&MockConn{})
+	server.burnCache.entries["l1-validators"] = ttlEntry{fetched: time.Now(), value: []l1fees.Validator{
+		{ValidationID: "v1", NodeID: "n1", History: []l1fees.Event{ev("c", 1), ev("b", 100), ev("a", 100)}},
+		{ValidationID: "v2", NodeID: "n1", History: []l1fees.Event{ev("d", 50)}},
+		{ValidationID: "v3", NodeID: "n2", History: []l1fees.Event{ev("e", 70)}},
+	}}
+	for query, want := range map[string]string{
+		"v1/deposits":                             "a b c, total 0, next ",
+		"n1/deposits?count=true":                  "a b d c, total 4, next ",
+		"n1/deposits?limit=1":                     "a, total 0, next 100:a",
+		"n1/deposits?limit=2&cursor=100:a":        "b d, total 0, next 50:d",
+		"n1/deposits?cursor=100":                  "d c, total 0, next ",
+		"n1/deposits?limit=2&offset=1&count=true": "b d, total 4, next 50:d",
+		"n1/deposits?offset=9":                    ", total 0, next ",
+		"unknown/deposits":                        ", total 0, next ",
+	} {
+		w := MakeRequest(t, server, "GET", "/api/v1/data/validators/"+query)
+		AssertJSONResponse(t, w, http.StatusOK)
+		var resp struct {
+			Data []ValidatorDeposit
+			Meta Meta
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Data, query)
+		var ids []string
+		for _, d := range resp.Data {
+			ids = append(ids, d.TxID)
+			require.Equal(t, d.BlockNumber, d.Amount)
+			require.Equal(t, time.Unix(1700000000, 0).UTC(), d.BlockTime)
+		}
+		require.Equal(t, want, fmt.Sprintf("%s, total %d, next %s", strings.Join(ids, " "), resp.Meta.Total, resp.Meta.NextCursor), query)
+	}
 }
 
 func TestHandleValidatorDeposits_DatabaseError(t *testing.T) {
@@ -340,26 +359,6 @@ func TestHandleValidatorDeposits_DatabaseError(t *testing.T) {
 	w := MakeRequest(t, server, "GET", "/api/v1/data/validators/2ZW6HUePB456/deposits")
 
 	AssertErrorResponse(t, w, http.StatusInternalServerError, ErrInternalError)
-}
-
-func TestHandleValidatorDeposits_Pagination(t *testing.T) {
-	mock := &MockConn{
-		QueryFunc: func(ctx context.Context, query string, args ...interface{}) (driver.Rows, error) {
-			// args: id, id, fetchLimit, offset
-			require.Len(t, args, 4)
-			assert.Equal(t, 16, args[2]) // fetchLimit = limit+1
-			assert.Equal(t, 30, args[3])
-			return NewMockRows([]string{"tx_id", "tx_type", "block_number", "block_time", "amount"}, [][]interface{}{}), nil
-		},
-	}
-
-	server := NewTestServer(mock)
-	w := MakeRequest(t, server, "GET", "/api/v1/data/validators/2ZW6HUePB456/deposits?limit=15&offset=30")
-
-	AssertJSONResponse(t, w, http.StatusOK)
-	resp := ParseResponse[Response](t, w)
-	assert.Equal(t, 15, resp.Meta.Limit)
-	assert.Equal(t, 30, resp.Meta.Offset)
 }
 
 func TestHandleListValidators_MethodNotAllowed(t *testing.T) {
@@ -412,27 +411,6 @@ func TestWholeTokenString(t *testing.T) {
 	// Beam: curated registry factor 1e3 -> staked = weight / 1e3.
 	beam := stakeConv{factor: big.NewInt(1000), token: "BEAM"}
 	assert.Equal(t, "9000000", wholeTokenString(9_000_000_000, beam))
-}
-
-func TestValidatorDeposits_CursorResumesWithinBlock(t *testing.T) {
-	var gotQuery string
-	var gotArgs []interface{}
-	conn := &MockConn{QueryFunc: func(ctx context.Context, q string, args ...interface{}) (driver.Rows, error) {
-		gotQuery, gotArgs = q, args
-		return NewMockRows(nil, [][]interface{}{
-			{"txA", "deposit", uint64(100), time.Now(), uint64(1)},
-			{"txB", "topup", uint64(100), time.Now(), uint64(2)},
-		}), nil
-	}}
-	server := NewTestServer(conn)
-
-	w := MakeRequest(t, server, "GET", "/api/v1/data/validators/v1/deposits?limit=1")
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Contains(t, w.Body.String(), `"next_cursor":"100:txA"`)
-
-	MakeRequest(t, server, "GET", "/api/v1/data/validators/v1/deposits?limit=1&cursor=100:txA")
-	assert.Contains(t, gotQuery, "(block_number < ? OR (block_number = ? AND tx_id > ?))")
-	assert.Equal(t, []interface{}{"v1", "v1", uint64(100), uint64(100), "txA", 2}, gotArgs)
 }
 
 // A node can have many validations (re-registrations, renewed Primary Network

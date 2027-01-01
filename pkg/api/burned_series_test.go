@@ -66,12 +66,12 @@ func TestBurnedSeriesAgainstClickHouse(t *testing.T) {
 		`INSERT INTO p_chain_tx_fees (p_chain_id, block_number, tx_id, block_time, fee) VALUES (0, 1, 'p', '2026-12-01 00:00:00', 30), (5, 1, 'q', '2026-12-01 00:00:00', 7)`,
 		// "both" is in both tables and must count once. It burns 20 s over midnight,
 		// runs out, and is topped up on 1 December with 30 s, removed after 10 s.
-		`INSERT INTO l1_validator_history (validation_id, subnet_id, node_id, created_block, created_time, initial_balance) VALUES
-			('both', 's1', 'n1', 1, '2026-11-28 23:59:50', 10240),
-			('same second', 's1', 'n3', 2, '2026-11-29 06:00:00', 512000)`,
-		`INSERT INTO l1_validator_balance_txs (validation_id, tx_id, tx_type, subnet_id, node_id, block_time, amount) VALUES
-			('both', 'a', 'RegisterL1Validator', 's1', 'n1', '2026-11-28 23:59:50', 10240),
-			('only', 'b', 'ConvertSubnetToL1', 's2', 'n2', '2026-11-29 05:00:00', 512000)`,
+		`INSERT INTO l1_validator_history (validation_id, created_tx_id, created_tx_type, subnet_id, node_id, created_block, created_time, initial_balance) VALUES
+			('both', 'a', 'RegisterL1Validator', 's1', 'n1', 1, '2026-11-28 23:59:50', 10240),
+			('same second', 's', 'RegisterL1Validator', 's1', 'n3', 2, '2026-11-29 06:00:00', 512000)`,
+		`INSERT INTO l1_validator_balance_txs (validation_id, tx_id, tx_type, subnet_id, node_id, block_number, block_time, amount) VALUES
+			('both', 'a', 'RegisterL1Validator', 's1', 'n1', 1, '2026-11-28 23:59:50', 10240),
+			('only', 'b', 'ConvertSubnetToL1', 's2', 'n2', 1, '2026-11-29 05:00:00', 512000)`,
 		// Primary Network validators are in this table too. They do not pay the fee.
 		`INSERT INTO l1_validator_state (validation_id, subnet_id, node_id, active, start_time, balance) VALUES
 			('only', 's2', 'n2', false, '2026-11-29 05:00:00', 0),
@@ -140,4 +140,16 @@ func TestBurnedSeriesAgainstClickHouse(t *testing.T) {
 	var net NetworkBurnedTotal
 	get("/api/v1/metrics/burned/total", &net)
 	require.Equal(t, "66560", net.BySource.L1ValidatorFees)
+
+	// The top-up is only in the transactions, and nothing stores the refund.
+	var deposits []ValidatorDeposit
+	get("/api/v1/data/validators/both/deposits", &deposits)
+	require.Equal(t, []ValidatorDeposit{
+		{TxID: "w", TxType: "SetL1ValidatorWeight", BlockNumber: 7, BlockTime: time.Date(2026, 12, 1, 10, 0, 10, 0, time.UTC), Amount: 10240},
+		{TxID: "t", TxType: "IncreaseL1ValidatorBalance", BlockNumber: 5, BlockTime: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Amount: 15360},
+		{TxID: "a", TxType: "RegisterL1Validator", BlockNumber: 1, BlockTime: time.Date(2026, 11, 28, 23, 59, 50, 0, time.UTC), Amount: 10240},
+	}, deposits)
+	get("/api/v1/data/validators/n2/deposits", &deposits)
+	require.Len(t, deposits, 2)
+	require.Equal(t, ValidatorDeposit{TxID: "d", TxType: "DisableL1Validator", BlockNumber: 6, BlockTime: time.Date(2026, 11, 29, 5, 1, 40, 0, time.UTC), Amount: 460800}, deposits[0])
 }

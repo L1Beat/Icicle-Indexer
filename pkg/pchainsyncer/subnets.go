@@ -584,7 +584,7 @@ func BackfillSubnetChainsFromRPC(ctx context.Context, conn clickhouse.Conn, fetc
 
 	// Bounded per-op: the GetBlockchains RPC above rides the parent ctx (it has
 	// its own HTTP timeout), but the insert needs a write deadline so a severed
-	// connection can't park this goroutine (see SyncL1ValidatorRefunds).
+	// connection can't park this goroutine.
 	wctx, wcancel := chwrapper.WriteContext(ctx)
 	defer wcancel()
 	batch, err := conn.PrepareBatch(wctx, `INSERT INTO subnet_chains (

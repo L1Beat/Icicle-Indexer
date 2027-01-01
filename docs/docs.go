@@ -2065,7 +2065,7 @@ const docTemplate = `{
         },
         "/api/v1/data/validators/{id}/deposits": {
             "get": {
-                "description": "Get balance transactions (deposits, topups, refunds) for a validator",
+                "description": "Transactions that changed an L1 validator's balance, newest first: its first deposit, top-ups, and the refund when it was removed or disabled. Amounts are nAVAX. A refund is what was left after the fees. Cached for 5 minutes.",
                 "produces": [
                     "application/json"
                 ],
