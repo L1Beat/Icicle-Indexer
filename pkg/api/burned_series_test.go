@@ -15,31 +15,6 @@ import (
 	"icicle/pkg/chwrapper"
 )
 
-func TestReplayL1Fees(t *testing.T) {
-	ev := func(id string, t int64, seconds uint64) l1FeeEvent {
-		return l1FeeEvent{ValidationID: id, Time: t, Amount: seconds * l1FeeRate}
-	}
-	remove := func(id string, t int64) l1FeeEvent { return l1FeeEvent{ValidationID: id, Time: t, Removal: true} }
-	spans := replayL1Fees([]l1FeeEvent{
-		ev("dry", 100, 50), ev("dry", 500, 10), ev("dry", 505, 10), // runs out, then two top-ups that join
-		ev("removed", 100, 1000), remove("removed", 130), ev("removed", 200, 5), // a disabled validator can be topped up
-		ev("running", 900, 1000),
-		{ValidationID: "tiny", Time: 100, Amount: 1}, ev("tiny", 300, 7), // starts with 1 nAVAX, like some real ones
-	}, 1000)
-	span := func(id string, from, to int64) l1FeeSpan { return l1FeeSpan{ValidationID: id, From: from, To: to} }
-	require.Equal(t, []l1FeeSpan{
-		span("dry", 100, 150), span("dry", 500, 520),
-		span("removed", 100, 130), span("removed", 200, 205),
-		span("running", 900, 1000), span("tiny", 300, 307),
-	}, spans)
-
-	var days []string
-	l1FeeSpan{From: secondsPerDay - 10, To: 2*secondsPerDay + 5}.eachDay(func(day time.Time, seconds uint64) {
-		days = append(days, fmt.Sprint(day.Format(time.DateOnly), " ", seconds))
-	})
-	require.Equal(t, []string{"1970-01-01 10", "1970-01-02 86400", "1970-01-03 5"}, days)
-}
-
 func TestXChainFees(t *testing.T) {
 	for _, first := range []time.Time{{}, time.Unix(0, 0), time.Date(2020, 9, 23, 0, 0, 0, 0, time.UTC)} {
 		require.Nil(t, xChainFees(first, 5), first)

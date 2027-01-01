@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"icicle/pkg/l1fees"
 	"icicle/pkg/metriccatalog"
 )
 
@@ -500,32 +501,34 @@ func (s *Server) handleDailyFeeBurn(w http.ResponseWriter, r *http.Request) {
 		first = time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1-days)
 	}
 
-	spans, err := s.l1FeeSpans(ctx)
+	validators, err := s.l1Validators(ctx)
 	if err != nil {
 		writeInternalError(w, err.Error())
 		return
 	}
-	// A validator that ran out of balance and was topped up has several spans.
 	byDay := map[time.Time]map[string]*ValidatorDailyFeeBurn{}
-	for _, span := range spans {
-		if subnetID != "" && span.SubnetID != subnetID {
+	for _, validator := range validators {
+		if subnetID != "" && validator.SubnetID != subnetID {
 			continue
 		}
-		span.eachDay(func(day time.Time, seconds uint64) {
-			if day.Before(first) {
-				return
-			}
-			if byDay[day] == nil {
-				byDay[day] = map[string]*ValidatorDailyFeeBurn{}
-			}
-			v := byDay[day][span.ValidationID]
-			if v == nil {
-				v = &ValidatorDailyFeeBurn{ValidationID: span.ValidationID, NodeID: span.NodeID}
-				byDay[day][span.ValidationID] = v
-			}
-			v.ActiveSecs += seconds
-			v.FeesBurned += seconds * l1FeeRate
-		})
+		// A validator that ran out of balance and was topped up has several spans.
+		for _, span := range validator.Spans {
+			span.EachDay(func(day time.Time, seconds uint64) {
+				if day.Before(first) {
+					return
+				}
+				if byDay[day] == nil {
+					byDay[day] = map[string]*ValidatorDailyFeeBurn{}
+				}
+				v := byDay[day][validator.ValidationID]
+				if v == nil {
+					v = &ValidatorDailyFeeBurn{ValidationID: validator.ValidationID, NodeID: validator.NodeID}
+					byDay[day][validator.ValidationID] = v
+				}
+				v.ActiveSecs += seconds
+				v.FeesBurned += seconds * l1fees.Rate
+			})
+		}
 	}
 
 	result := make([]DailyFeeBurn, 0, len(byDay))

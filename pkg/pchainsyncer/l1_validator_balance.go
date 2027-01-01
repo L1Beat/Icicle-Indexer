@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"icicle/pkg/chwrapper"
+	"icicle/pkg/l1fees"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 )
@@ -165,66 +166,26 @@ func InsertL1ValidatorBalanceTxs(ctx context.Context, conn clickhouse.Conn, txs 
 	return chwrapper.RetryableBatchSend(batch)
 }
 
-// UpdatePerValidatorFeeStats calculates and updates fee statistics for each L1 validator
-func UpdatePerValidatorFeeStats(ctx context.Context, conn clickhouse.Conn, pchainID uint32) error {
+// UpdatePerValidatorFeeStats writes the deposits, refund and fees of each L1
+// validator to l1_validator_state.
+func UpdatePerValidatorFeeStats(ctx context.Context, conn clickhouse.Conn, pchainID uint32, validators []l1fees.Validator) error {
 	ctx, cancel := chwrapper.ReadContext(ctx)
 	defer cancel()
-	// This query calculates per-validator fee stats and updates l1_validator_state
-	// We calculate: initial_deposit, total_topups, refund_amount, fees_paid
-	query := `
-		WITH
-		-- Everything is keyed by validation_id, not node_id: a node that
-		-- re-registers gets a new validation, and its old deposits, top-ups
-		-- and refunds must not leak into the new one.
-		-- Get initial deposits from history
-		initial AS (
-			SELECT
-				validation_id,
-				any(initial_balance) as initial_deposit
-			FROM l1_validator_history FINAL
-			WHERE p_chain_id = ? AND validation_id != ''
-			GROUP BY validation_id
-		),
-		-- Get top-ups per validation
-		topups AS (
-			SELECT
-				validation_id,
-				sum(amount) as total_topups
-			FROM l1_validator_balance_txs FINAL
-			WHERE p_chain_id = ? AND tx_type = 'IncreaseL1ValidatorBalance' AND validation_id != ''
-			GROUP BY validation_id
-		),
-		-- Get refunds per validator (use validation_id to join)
-		refunds AS (
-			SELECT
-				validation_id,
-				sum(refund_amount) as refund_amount
-			FROM l1_validator_refunds FINAL
-			WHERE p_chain_id = ?
-			GROUP BY validation_id
-		)
-		SELECT
-			v.subnet_id,
-			v.validation_id,
-			v.node_id,
-			v.balance,
-			v.weight,
-			v.start_time,
-			v.end_time,
-			v.uptime_percentage,
-			v.active,
-			COALESCE(i.initial_deposit, 0) as initial_deposit,
-			COALESCE(t.total_topups, 0) as total_topups,
-			COALESCE(rf.refund_amount, 0) as refund_amount
-		FROM l1_validator_state v FINAL
-		LEFT JOIN initial i ON v.validation_id = i.validation_id
-		LEFT JOIN topups t ON v.validation_id = t.validation_id
-		LEFT JOIN refunds rf ON v.validation_id = rf.validation_id
-		WHERE v.p_chain_id = ?
-		  AND v.subnet_id != '11111111111111111111111111111111LpoYY'
-	`
+	// Keyed by validation_id, not node_id: a node that re-registers gets a new
+	// validation, and its old deposits must not leak into the new one.
+	fees := make(map[string]l1fees.Validator, len(validators))
+	for _, v := range validators {
+		fees[v.ValidationID] = v
+	}
 
-	rows, err := conn.Query(ctx, query, pchainID, pchainID, pchainID, pchainID)
+	rows, err := conn.Query(ctx, `
+		SELECT
+			subnet_id, validation_id, node_id, balance, weight,
+			start_time, end_time, uptime_percentage, active
+		FROM l1_validator_state FINAL
+		WHERE p_chain_id = ?
+		  AND subnet_id != '11111111111111111111111111111111LpoYY'
+	`, pchainID)
 	if err != nil {
 		return fmt.Errorf("failed to query validator fee data: %w", err)
 	}
@@ -249,28 +210,20 @@ func UpdatePerValidatorFeeStats(ctx context.Context, conn clickhouse.Conn, pchai
 		var startTime, endTime time.Time
 		var uptime float64
 		var active bool
-		var initialDeposit, totalTopups, refundAmount uint64
 
 		if err := rows.Scan(
 			&subnetID, &validationID, &nodeID, &balance, &weight,
 			&startTime, &endTime, &uptime, &active,
-			&initialDeposit, &totalTopups, &refundAmount,
 		); err != nil {
 			slog.Warn("Failed to scan validator row", "error", err)
 			continue
 		}
 
-		// Calculate fees paid: deposited - refunded - current balance
-		totalDeposited := initialDeposit + totalTopups
-		var feesPaid uint64
-		if totalDeposited > (refundAmount + balance) {
-			feesPaid = totalDeposited - refundAmount - balance
-		}
-
+		f := fees[validationID]
 		err = batch.Append(
 			subnetID, validationID, nodeID, balance, weight,
 			startTime, endTime, uptime, active, now, pchainID,
-			initialDeposit, totalTopups, refundAmount, feesPaid,
+			f.InitialDeposit, f.TopUps, f.Refunded, f.Fees(),
 		)
 		if err != nil {
 			slog.Warn("Failed to append validator", "node_id", nodeID, "error", err)

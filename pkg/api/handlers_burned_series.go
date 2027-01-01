@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"icicle/pkg/l1fees"
 )
 
 // BurnedPoint is all the AVAX burned in one period, nAVAX strings.
@@ -95,12 +97,14 @@ func (s *Server) dailyBurn(ctx context.Context) (days []dayBurn, xFirst time.Tim
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		spans, err := s.l1FeeSpans(ctx)
+		validators, err := s.l1Validators(ctx)
 		if err != nil {
 			return nil, err
 		}
-		for _, span := range spans {
-			span.eachDay(func(day time.Time, seconds uint64) { add(day, burnL1Validators, seconds*l1FeeRate) })
+		for _, v := range validators {
+			for _, span := range v.Spans {
+				span.EachDay(func(day time.Time, seconds uint64) { add(day, burnL1Validators, seconds*l1fees.Rate) })
+			}
 		}
 		complete := xChainFees(xFirst, 0) != nil
 		days := []dayBurn{}
